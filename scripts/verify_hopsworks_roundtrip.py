@@ -15,7 +15,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-FG_NAME = "agentweather_roundtrip_test"
+# FG_NAME = "agentweather_roundtrip_test" # B.c it was already created as DELTA. We must not reuse it
+FG_NAME = "agentweather_roundtrip_hudi"
 KEYS = ["city", "timestamp_utc"]
 HOURS = pd.date_range("2026-01-01 00:00", periods=3, freq="h", tz="UTC")
 
@@ -45,10 +46,21 @@ def main() -> int:
 
     project = hopsworks.login(api_key_value=key, project=os.getenv("HOPSWORKS_PROJECT_NAME") or None)
     fs = project.get_feature_store()
+    # fg = fs.get_or_create_feature_group(
+    #     name=FG_NAME, version=1, primary_key=KEYS, event_time="timestamp_utc",
+    #     description="Round-trip test for AgentWeather storage", online_enabled=False,
+    # )
     fg = fs.get_or_create_feature_group(
-        name=FG_NAME, version=1, primary_key=KEYS, event_time="timestamp_utc",
-        description="Round-trip test for AgentWeather storage", online_enabled=False,
+        name=FG_NAME,
+        version=1,
+        primary_key=KEYS,
+        event_time="timestamp_utc",
+        description="Hudi streaming round-trip test for AgentWeather storage",
+        online_enabled=False,
+        time_travel_format="HUDI",
+        stream=True,
     )
+    
 
     fg.insert(make_frame(0.0), write_options={"wait_for_job": True})
     first = read_back(fg)
