@@ -36,6 +36,16 @@ def read_back(fg, expected_first_temp: float, retries: int = 8, delay: int = 15)
         time.sleep(delay)
     return pd.DataFrame()
 
+def wait_for_materialization(fg, timeout_sec: int = 150) -> None:
+    job = fg.materialization_job
+    if not job:
+        return
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        state = str(job.get_state()).upper()
+        if state in {"FINISHED", "SUCCEEDED", "FAILED", "KILLED"}:
+            return
+        time.sleep(10)
 
 def main() -> int:
     import hopsworks
@@ -62,6 +72,8 @@ def main() -> int:
     first = read_back(fg, expected_first_temp=20.0)
     ok_insert = len(first) == 3 and list(first["temperature_c"]) == [20.0, 21.0, 22.0]
     print(f"Insert + read back: rows={len(first)} -> {'OK' if ok_insert else 'MISMATCH'}")
+
+    wait_for_materialization(fg)  # Wait for job 1 to fully exit before starting job 2
 
     fg.insert(make_frame(5.0), write_options={"wait_for_job": False})
     second = read_back(fg, expected_first_temp=25.0)
