@@ -47,7 +47,7 @@ def fetch_data(url, params, retries=3):
     for attempt in range(1, retries + 1):  # (include, exclude) → 1, 2, 3
         try: 
             response = requests.get(url, params=params, timeout=60)
-            response.raise_for_status()
+            response.raise_for_status() # turns bad_codes[http errors] into python errors/exceptions, so that we can handle them in the except block.
             return response.json() # .json() converts the JSON response into a Python dictionary.
         except requests.exceptions.RequestException as e:
             print(f"Attempt {attempt} failed: {e}")
@@ -76,3 +76,12 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+
+
+
+
+# import pandas as pd
+# print(pd.__version__)

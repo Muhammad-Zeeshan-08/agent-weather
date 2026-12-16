@@ -1,0 +1,192 @@
+"""
+Making a Feature Store (FS) Gateway: One place that knows WHERE features are saved. The rest of the project only calls:
+    save_features(df)      -> saves, returns the name of the backend that was used
+    load_features()        -> returns a DataFrame (sorted by city and time)
+
+Which backend is used is chosen with the STORAGE_BACKEND environment variable:
+
+    local       (default) -> Parquet file in data/processed/. Use here for development.
+    hopsworks             -> Hopsworks Feature Store. If it fails, we RAISE (fail loudly). This will Use on GitHub Actions and for the final submission.
+    Fallback    (auto)    -> try Hopsworks, fall back to local with a loud WARNING. Only for my own machine while Hopsworks is blocked.
+"""
+
+import logging
+import os
+from functools import lru_cache
+from pathlib import Path
+
+import pandas as pd
+from dotenv import load_dotenv
+
+load_dotenv()
+
+log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------- paths & names
+BASE_DIR = Path(__file__).resolve().parents[2]
+PROCESSED_DIR = BASE_DIR / "data" / "processed"
+PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+
+LOCAL_PATH = PROCESSED_DIR / "features_multicity.parquet"
+TIME_COL = "timestamp_utc"                          # the one time column every DataFrame must have
+PRIMARY_KEYS = ["city", TIME_COL]                   # composite key so multiple cities survive the same hour
+DEFAULT_FG_NAME = "agentweather_multicity_features" # new FG name avoids schema conflict with single-city FG
+
+
+# ---------------------------------------------------------------- validation & compliance
+def _storage_safe(df: pd.DataFrame) -> pd.DataFrame:
+    """Exclude AQICN columns before persistent storage per AQICN API terms."""
+    excluded = [
+        col for col in df.columns
+        if str(col).strip().lower().endswith("_aqicn")
+        or str(col).strip().lower() == "station_aqicn"
+    ]
+    return df.drop(columns=excluded, errors="ignore")
+
+
+def _prepare(df: pd.DataFrame) -> pd.DataFrame:
+    """Make every DataFrame look the same before saving, whatever backend is used."""
+    df = df.copy()
+    df.columns = [str(c).strip().lower() for c in df.columns]  # normalize column names first
+
+    required = {"city", TIME_COL}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Missing required storage columns: {sorted(missing)}")
+
+    if df["city"].isna().any():
+        raise ValueError("city cannot be null")
+
+    df["city"] = df["city"].astype(str).str.strip().str.lower()
+    if df["city"].eq("").any():
+        raise ValueError("city cannot be empty")
+
+    df[TIME_COL] = pd.to_datetime(df[TIME_COL], utc=True).dt.floor("h")  # one row per city-hour
+
+    # ensuring Hopsworks composite primary-key upsert:
+    df = df.drop_duplicates(subset=PRIMARY_KEYS, keep="last")
+    return df.sort_values(PRIMARY_KEYS).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------- local backend
+def _save_local(df: pd.DataFrame) -> None:
+    if LOCAL_PATH.exists():
+        old = pd.read_parquet(LOCAL_PATH)
+        df = pd.concat([old, df], ignore_index=True)
+        df = _prepare(df)  # dedupe + sort again after merging old and new rows
+
+    # Atomic write (2 steps) so existing file stays safe if interrupted:
+    tmp = LOCAL_PATH.with_suffix(".tmp")
+    df.to_parquet(tmp, index=False)  # S1: write to temp file first
+    os.replace(tmp, LOCAL_PATH)      # S2: swap temp file with original
+    log.info("Saved %d rows locally -> %s", len(df), LOCAL_PATH)
+
+
+def _load_local() -> pd.DataFrame:
+    if not LOCAL_PATH.exists():
+        return pd.DataFrame()
+    return pd.read_parquet(LOCAL_PATH)
+
+
+# ---------------------------------------------------------------- hopsworks backend
+@lru_cache(maxsize=1)
+def _feature_store():
+    import hopsworks  # imported here so the local backend works even if this import breaks
+
+    key = os.getenv("HOPSWORKS_API_KEY")
+    if not key:
+        raise RuntimeError("HOPSWORKS_API_KEY is not set")
+    project = hopsworks.login(
+        api_key_value=key,
+        project=os.getenv("HOPSWORKS_PROJECT_NAME") or None,
+    )
+    return project.get_feature_store()
+
+
+def _save_hopsworks(df: pd.DataFrame, fg_name: str) -> None:
+    fs = _feature_store()
+    fg = fs.get_or_create_feature_group(
+        name=fg_name,
+        version=1,
+        primary_key=PRIMARY_KEYS,
+        event_time=TIME_COL,
+        description="Multi-city weather and AQI hourly features",
+        online_enabled=False,
+    )
+    wait = os.getenv("HOPSWORKS_WAIT", "0") == "1"
+    fg.insert(df, write_options={"wait_for_job": wait})
+    log.info("Saved %d rows to Hopsworks feature group '%s'", len(df), fg_name)
+
+
+def _load_hopsworks(fg_name: str) -> pd.DataFrame:
+    fg = _feature_store().get_feature_group(name=fg_name, version=1)
+    return fg.read()
+
+
+# ---------------------------------------------------------------- public functions
+def _backend() -> str:
+    b = os.getenv("STORAGE_BACKEND", "local").lower()
+    if b not in {"local", "hopsworks", "auto"}:
+        raise ValueError(f"STORAGE_BACKEND must be local, hopsworks or auto (got '{b}')")
+    return b
+
+
+def save_features(df: pd.DataFrame, fg_name: str = DEFAULT_FG_NAME) -> str:
+    """Save features. Returns 'hopsworks' or 'local' so callers can log what really happened."""
+    df = _storage_safe(df)
+    df = _prepare(df)
+    backend = _backend()
+
+    if backend == "local":
+        _save_local(df)
+        return "local"
+
+    try:
+        _save_hopsworks(df, fg_name)
+        return "hopsworks"
+    except Exception as e:
+        if backend == "hopsworks":
+            raise
+        log.warning("Hopsworks save failed (%s: %s). Using LOCAL fallback.", type(e).__name__, e)
+        _save_local(df)
+        return "local"
+
+
+def load_features(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
+    """Load features sorted by city and time. Empty DataFrame if nothing is stored yet."""
+    backend = _backend()
+
+    if backend == "local":
+        df = _load_local()
+    else:
+        try:
+            df = _load_hopsworks(fg_name)
+        except Exception as e:
+            if backend == "hopsworks":
+                raise
+            log.warning("Hopsworks load failed (%s: %s). Using LOCAL fallback.", type(e).__name__, e)
+            df = _load_local()
+
+    if df.empty:
+        return df
+
+    df = df.copy()
+    df[TIME_COL] = pd.to_datetime(df[TIME_COL], utc=True)
+    return df.sort_values(PRIMARY_KEYS).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------- quick manual test
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
+    test = pd.DataFrame({
+        "city": ["karachi"],
+        TIME_COL: [pd.Timestamp.now(tz="UTC")],
+        "temperature": [28.5],
+        "humidity": [65],
+        "aqi": [3],
+        "aqi_aqicn": [85],
+    })
+
+    print("saved to:", save_features(test))
+    print(load_features().tail())

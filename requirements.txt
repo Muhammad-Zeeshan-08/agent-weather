@@ -3,6 +3,8 @@ python-dotenv
 requests
 pandas
 numpy
+pyarrow
+pytest
 
 # Add later when required
 # Feature Store

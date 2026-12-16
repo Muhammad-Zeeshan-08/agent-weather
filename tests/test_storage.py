@@ -1,0 +1,76 @@
+import pandas as pd
+import pytest
+
+import src.storage.store as store
+from src.storage.store import TIME_COL, load_features, save_features
+
+
+@pytest.fixture
+def isolated_local_store(tmp_path, monkeypatch):
+    """Redirect store.py to a temporary Parquet file and force local backend."""
+    temp_parquet = tmp_path / "test_features_multicity.parquet"
+    monkeypatch.setattr(store, "LOCAL_PATH", temp_parquet)
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    return temp_parquet
+
+
+def test_save_and_load_multicity_strips_aqicn(isolated_local_store):
+    ts = pd.Timestamp("2026-12-10 08:15:00", tz="UTC")
+
+    df = pd.DataFrame({
+        "city": ["Karachi", "LAHORE", "riyadh"],
+        TIME_COL: [ts, ts, ts],
+        "temp_ow": [28.0, 21.0, 25.0],
+        "pm25_om": [45.0, 120.0, 35.0],
+        "aqi_aqicn": [85, 90, 75],
+        "pm25_aqicn": [42.0, 115.0, 33.0],
+        "station_aqicn": ["US Consulate", "Mall Road", "Riyadh Central"],
+    })
+
+    backend = save_features(df)
+    assert backend == "local"
+    assert isolated_local_store.exists()
+
+    loaded = load_features()
+
+    # 1. All 3 cities survived for the exact same timestamp
+    assert len(loaded) == 3
+    assert set(loaded["city"]) == {"karachi", "lahore", "riyadh"}
+
+    # 2. AQICN columns were stripped before saving
+    assert not any(
+        c.endswith("_aqicn") or c == "station_aqicn"
+        for c in loaded.columns
+    )
+
+    # 3. No duplicate (city, timestamp_utc) pairs exist
+    assert not loaded.duplicated(subset=["city", "timestamp_utc"]).any()
+
+
+def test_composite_key_deduplication_on_append(isolated_local_store):
+    ts = pd.Timestamp("2026-12-10 08:00:00", tz="UTC")
+
+    first_batch = pd.DataFrame({
+        "city": ["karachi", "lahore"],
+        TIME_COL: [ts, ts],
+        "temp_ow": [27.0, 20.0],
+    })
+    save_features(first_batch)
+
+    # Second batch updates Karachi at the same hour and adds Riyadh
+    second_batch = pd.DataFrame({
+        "city": ["karachi", "riyadh"],
+        TIME_COL: [ts, ts],
+        "temp_ow": [29.5, 24.0],
+    })
+    save_features(second_batch)
+
+    loaded = load_features()
+
+    assert len(loaded) == 3
+    assert set(loaded["city"]) == {"karachi", "lahore", "riyadh"}
+    assert not loaded.duplicated(subset=["city", "timestamp_utc"]).any()
+
+    # Karachi's temperature should reflect the latest update (29.5, not 27.0)
+    karachi_temp = loaded.loc[loaded["city"] == "karachi", "temp_ow"].iloc[0]
+    assert karachi_temp == 29.5
