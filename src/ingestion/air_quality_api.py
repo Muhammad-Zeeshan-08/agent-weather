@@ -156,10 +156,9 @@ def parse_aqicn(
         if observed_at.tzinfo is None:
             raise ValueError("AQICN ISO timestamp has no UTC offset")
         observed_at = observed_at.tz_convert("UTC")
-    elif time_data.get("v") is not None:
-        observed_at = pd.to_datetime(time_data["v"], unit="s", utc=True)
     else:
-        raise ValueError("AQICN response has no unambiguous observation timestamp")
+        # time["v"] is the station's LOCAL time written as if it were UTC, so it is NOT safe.
+        raise ValueError("AQICN response has no ISO timestamp with a UTC offset")
 
     now = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
     if now.tzinfo is None:

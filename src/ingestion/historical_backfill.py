@@ -5,13 +5,17 @@ Multi-city historical backfill (1..92 days) merging:
   1. Open-Meteo recent weather
   2. Open-Meteo air quality
   3. OpenWeather historical air pollution
-(Excludes AQICN per API archiving/redistribution terms.)
+(AQICN is excluded: its free API is current-only and its terms limit storing its data.)
+
+All three sources are mandatory for a city. If one fails, THAT city is reported as failed and
+skipped (a half-filled history would silently hurt training), but other cities still continue.
 
 Run:  python -m src.ingestion.historical_backfill --days 7
 """
 import argparse
 import logging
-from pathlib import Path
+import sys
+
 import pandas as pd
 
 from src.ingestion.air_quality_api import (
@@ -20,10 +24,10 @@ from src.ingestion.air_quality_api import (
 )
 from src.ingestion.weather_api import fetch_openmeteo_weather
 from src.utils.cities import ACTIVE_CITIES, get_city
-from src.utils.config import TIME_COL
+from src.utils.config import RAW_DIR, TIME_COL
 
 log = logging.getLogger(__name__)
-RAW_HISTORY_PATH = Path("data/raw/history.parquet")
+RAW_HISTORY_PATH = RAW_DIR / "history.parquet"   # same folder from any working directory
 
 
 def _ensure_city(df: pd.DataFrame, city_key: str) -> pd.DataFrame:
@@ -34,8 +38,38 @@ def _ensure_city(df: pd.DataFrame, city_key: str) -> pd.DataFrame:
     return out
 
 
+def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    sources = [
+        ("Open-Meteo weather", lambda: fetch_openmeteo_weather(past_days=days, city=key)),
+        ("Open-Meteo air", lambda: fetch_openmeteo_air(past_days=days, city=key)),
+        ("OpenWeather air history", lambda: fetch_openweather_air_history(start=start, end=end, city=key)),
+    ]
 
-def fetch_history(days: int = 7, cities=ACTIVE_CITIES) -> pd.DataFrame:
+    frames, failures = [], []
+    for name, fetcher in sources:
+        try:
+            frame = _ensure_city(fetcher(), key)
+            # Keep only the requested UTC window: start inclusive, end exclusive.
+            frame = frame.loc[(frame[TIME_COL] >= start) & (frame[TIME_COL] < end)].copy()
+            if frame.empty:
+                raise ValueError(f"No rows within requested UTC window for {key}")
+            frames.append(frame)
+            log.info("[%s] %s succeeded (%d rows within requested window)", key, name, len(frame))
+        except Exception as exc:
+            failures.append(f"{name}: {type(exc).__name__}: {exc}")
+            log.error("[%s] %s failed: %s", key, name, exc)
+
+    if failures:
+        raise RuntimeError(f"Historical backfill failed for {key}: " + " | ".join(failures))
+
+    merged = frames[0]
+    for other in frames[1:]:
+        merged = merged.merge(other, on=["city", TIME_COL], how="outer")
+    return merged
+
+
+def fetch_history(days: int = 7, cities=ACTIVE_CITIES):
+    """Returns (DataFrame, {city: error message}). Raises only if NO city succeeded."""
     if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 92:
         raise ValueError(
             "days must be an integer between 1 and 92 "
@@ -44,66 +78,19 @@ def fetch_history(days: int = 7, cities=ACTIVE_CITIES) -> pd.DataFrame:
 
     end = pd.Timestamp.now(tz="UTC").floor("h")
     start = end - pd.Timedelta(days=days)
-    all_cities = []
 
+    all_cities, failures = [], {}
     for city_key in cities:
-        location = get_city(city_key)
-        key = location.key
-        city_frames = []
-        failures = []
-
-        sources = [
-            ("Open-Meteo weather", lambda: fetch_openmeteo_weather(past_days=days, city=key)),
-            ("Open-Meteo air", lambda: fetch_openmeteo_air(past_days=days, city=key)),
-            (
-                "OpenWeather air history",
-                lambda: fetch_openweather_air_history(start=start, end=end, city=key),
-            ),
-        ]
-
-        for name, fetcher in sources:
-            try:
-                frame = fetcher()
-                frame = _ensure_city(frame, key)
-
-                # Keep only the exact requested UTC window.
-                # Start is inclusive; end is exclusive.
-                frame = frame.loc[
-                    (frame[TIME_COL] >= start)
-                    & (frame[TIME_COL] < end)
-                ].copy()
-
-                if frame.empty:
-                    raise ValueError(
-                        f"No rows within requested UTC window for {key}"
-                    )
-
-                city_frames.append(frame)
-
-                log.info(
-                    "[%s] %s succeeded (%d rows within requested window)",
-                    key,
-                    name,
-                    len(frame),
-                )
-
-            except Exception as exc:
-                failures.append(f"{name}: {type(exc).__name__}: {exc}")
-                log.error("[%s] %s failed: %s", key, name, exc)
-
-        if failures:
-            raise RuntimeError(
-                f"Historical backfill failed for {key}: " + " | ".join(failures)
-            )
-
-        merged = city_frames[0]
-        for other in city_frames[1:]:
-            merged = merged.merge(other, on=["city", TIME_COL], how="outer")
-
-        all_cities.append(merged)
+        key = get_city(city_key).key
+        try:
+            all_cities.append(_fetch_city_history(key, days, start, end))
+        except Exception as exc:
+            failures[key] = str(exc)
+            log.error("City %s skipped: %s", key, exc)
 
     if not all_cities:
-        raise RuntimeError("No historical data collected for any city")
+        raise RuntimeError("No historical data collected for any city: " + " | ".join(
+            f"{c}: {m}" for c, m in failures.items()))
 
     result = (
         pd.concat(all_cities, ignore_index=True)
@@ -111,14 +98,9 @@ def fetch_history(days: int = 7, cities=ACTIVE_CITIES) -> pd.DataFrame:
         .sort_values(["city", TIME_COL])
         .reset_index(drop=True)
     )
-
     # Enforce the requested window on the final merged dataset too.
-    result = result.loc[
-        (result[TIME_COL] >= start)
-        & (result[TIME_COL] < end)
-    ].reset_index(drop=True)
-
-    return result
+    result = result.loc[(result[TIME_COL] >= start) & (result[TIME_COL] < end)].reset_index(drop=True)
+    return result, failures
 
 
 def quality_report(df: pd.DataFrame) -> None:
@@ -142,7 +124,7 @@ def quality_report(df: pd.DataFrame) -> None:
         print(missing.to_string())
 
 
-if __name__ == "__main__":
+def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=7, help="Number of past days (1..92)")
@@ -150,7 +132,7 @@ if __name__ == "__main__":
     parser.add_argument("--save-store", action="store_true", help="Also write to Feature Store via store.py")
     args = parser.parse_args()
 
-    df_history = fetch_history(days=args.days, cities=args.cities)
+    df_history, failures = fetch_history(days=args.days, cities=args.cities)
     quality_report(df_history)
 
     RAW_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -161,3 +143,14 @@ if __name__ == "__main__":
         from src.storage.store import save_features
         backend = save_features(df_history)
         log.info("Saved backfill to Feature Store backend: %s", backend)
+
+    if failures:
+        print("\nCITIES THAT FAILED (not in the file):")
+        for city, message in failures.items():
+            print(f"  - {city}: {message}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

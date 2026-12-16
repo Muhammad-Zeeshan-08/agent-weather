@@ -1,0 +1,23 @@
+# Manual workflow: proves the Hopsworks round trip on Linux (where the Windows DLL block does not exist).
+# GitHub -> Actions -> "Hopsworks round-trip check" -> Run workflow.
+# Needs repository secrets: HOPSWORKS_API_KEY and (optionally) HOPSWORKS_PROJECT_NAME.
+name: Hopsworks round-trip check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install hopsworks pandas pyarrow python-dotenv
+      - name: Run round trip
+        run: python -m scripts.verify_hopsworks_roundtrip
+        env:
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}

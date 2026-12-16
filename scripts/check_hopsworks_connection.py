@@ -1,39 +1,30 @@
+"""Quick Hopsworks check: login + Feature Store access. Uses the same .env names as store.py.
+Needed in .env:  HOPSWORKS_API_KEY   (and optionally HOPSWORKS_PROJECT_NAME, HOPSWORKS_HOST)"""
 import os
+
 import hopsworks
 from dotenv import load_dotenv
 
-# Load environment variables from project root
 load_dotenv()
 
-# Read credentials without exposing the API key
 api_key = os.getenv("HOPSWORKS_API_KEY")
-host = os.getenv("HOPSWORKS_HOST")
-project_name = os.getenv("HOPSWORKS_PROJECT")
+project_name = os.getenv("HOPSWORKS_PROJECT_NAME")   # same name store.py uses
+host = os.getenv("HOPSWORKS_HOST")                   # optional
 
-# Validate required configuration
-if not api_key:
+if not api_key or not api_key.strip():
     raise ValueError("HOPSWORKS_API_KEY is missing from .env")
-
-if not host:
-    raise ValueError("HOPSWORKS_HOST is missing from .env")
-
-if not project_name:
-    raise ValueError("HOPSWORKS_PROJECT is missing from .env")
 
 print("Configuration loaded successfully.")
 
-# Authenticate with Hopsworks
-project = hopsworks.login(
-    host=host,
-    project=project_name,
-    api_key_value=api_key,
-    engine="python"
-)
+login_args = {"api_key_value": api_key}
+if project_name:
+    login_args["project"] = project_name
+if host:
+    login_args["host"] = host
 
+project = hopsworks.login(**login_args)
 print("Hopsworks login successful!")
 
-# Access the project's Feature Store
 fs = project.get_feature_store()
-
 print("Feature Store access successful!")
 print("Hopsworks connection test passed.")
