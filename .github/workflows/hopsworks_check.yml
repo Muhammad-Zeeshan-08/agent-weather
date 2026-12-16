@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install dependencies
-        run: pip install "hopsworks==5.2.*" pandas pyarrow python-dotenv deltalake
+        run: pip install "hopsworks==5.2.*" pandas pyarrow python-dotenv deltalake confluent-kafka
       - name: Run round trip
         run: python -m scripts.verify_hopsworks_roundtrip
         env:
