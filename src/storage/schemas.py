@@ -19,10 +19,12 @@ RAW_COLUMNS = ["city", TIME_COL] + list(OPENMETEO_TO_CLEAN) + OPENWEATHER_AIR
 
 
 def to_raw_schema(df: pd.DataFrame) -> pd.DataFrame:
-    """Keep only RAW_COLUMNS (missing ones become NaN), in a fixed order."""
+    """Keep only RAW_COLUMNS (missing ones become NaN) with consistent float64 types."""
     out = df.copy()
     out.columns = [str(c).strip().lower() for c in out.columns]
     for col in RAW_COLUMNS:
         if col not in out.columns:
             out[col] = float("nan")
+        elif col not in {"city", TIME_COL}:
+            out[col] = pd.to_numeric(out[col], errors="coerce").astype("float64")
     return out[RAW_COLUMNS]
