@@ -122,6 +122,7 @@ def _save_hopsworks(df: pd.DataFrame, fg_name: str) -> None:
         event_time=TIME_COL,
         description="Multi-city weather and AQI hourly features",
         online_enabled=False,
+        time_travel_format="HUDI",
     )
     wait = os.getenv("HOPSWORKS_WAIT", "0") == "1"
     fg.insert(df, write_options={"wait_for_job": wait})
