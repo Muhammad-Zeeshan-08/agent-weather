@@ -33,6 +33,6 @@ jobs:
         run: python -m scripts.run_feature_pipeline --save-store
         env:
           STORAGE_BACKEND: hopsworks
-          HOPSWORKS_WAIT: "1"
+          HOPSWORKS_WAIT: "0"
           HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
           HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}
