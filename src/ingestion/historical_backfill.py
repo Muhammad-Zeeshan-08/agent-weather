@@ -12,6 +12,7 @@ skipped (a half-filled history would silently hurt training), but other cities s
 
 Run:  python -m src.ingestion.historical_backfill --days 7
 """
+from src.storage.schemas import RAW_FG_NAME, to_raw_schema
 import argparse
 import logging
 import sys
@@ -141,7 +142,8 @@ def main() -> int:
 
     if args.save_store:
         from src.storage.store import save_features
-        backend = save_features(df_history)
+        # backend = save_features(df_history)
+        backend = save_features(to_raw_schema(df_history), RAW_FG_NAME)
         log.info("Saved backfill to Feature Store backend: %s", backend)
 
     if failures:

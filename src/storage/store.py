@@ -145,8 +145,6 @@ def _backend() -> str:
 def save_features(df: pd.DataFrame, fg_name: str = DEFAULT_FG_NAME) -> str:
     """Save features. Returns 'hopsworks' or 'local' so callers can log what really happened."""
     df = _storage_safe(df)
-    if fg_name == RAW_FG_NAME:
-        df = to_raw_schema(df)
     df = _prepare(df)
     backend = _backend()
 
