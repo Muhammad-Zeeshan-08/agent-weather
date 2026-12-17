@@ -1,3 +1,4 @@
+# this file directly use: hopsworks.login() & Feature Group
 import os
 import sys
 import time
@@ -68,14 +69,14 @@ def main() -> int:
         stream=False,
     )
 
-    fg.insert(make_frame(0.0), write_options={"wait_for_job": True})
+    fg.insert(make_frame(0.0), write_options={"wait_for_job": False})
     first = read_back(fg, expected_first_temp=20.0)
     ok_insert = len(first) == 3 and list(first["temperature_c"]) == [20.0, 21.0, 22.0]
     print(f"Insert + read back: rows={len(first)} -> {'OK' if ok_insert else 'MISMATCH'}")
 
     wait_for_materialization(fg)  # Wait for job 1 to fully exit before starting job 2
 
-    fg.insert(make_frame(5.0), write_options={"wait_for_job": True})
+    fg.insert(make_frame(5.0), write_options={"wait_for_job": False})
     second = read_back(fg, expected_first_temp=25.0)
     ok_upsert = len(second) == 3 and list(second["temperature_c"]) == [25.0, 26.0, 27.0]
     print(f"Upsert (same keys, new values): rows={len(second)} -> {'OK' if ok_upsert else 'MISMATCH'}")

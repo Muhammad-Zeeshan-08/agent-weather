@@ -1,0 +1,37 @@
+# Hourly job: fetch current data -> raw feature group -> clean -> features -> feature group.
+# It only runs on schedule when the repository variable HOURLY_ENABLED is "true"
+# (GitHub -> Settings -> Secrets and variables -> Actions -> Variables). Turn it on AFTER the
+# "Hopsworks round-trip check" workflow passes and after you backfilled history with --save-store.
+# You can always start it by hand with "Run workflow".
+name: Hourly pipeline
+
+on:
+  schedule:
+    - cron: "7 * * * *"      # minute 7: gives the APIs time to publish the new hour
+  workflow_dispatch:
+
+concurrency:
+  group: hourly-pipeline
+  cancel-in-progress: false
+
+jobs:
+  hourly:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.HOURLY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install "hopsworks==5.2.*" pandas numpy pyarrow requests python-dotenv deltalake confluent-kafka
+      - name: Run hourly pipeline
+        run: python -m scripts.run_hourly_pipeline
+        env:
+          STORAGE_BACKEND: hopsworks
+          HOPSWORKS_WAIT: "0"
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+          AQICN_API_TOKEN: ${{ secrets.AQICN_API_TOKEN }}
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}

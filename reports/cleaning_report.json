@@ -4,44 +4,41 @@
   "duplicates_removed_total": 0,
   "cities": {
     "karachi": {
-      "rows_in": 168,
-      "rows_out": 168,
+      "rows_in": 2160,
+      "rows_out": 2160,
       "hours_added_by_grid": 0,
-      "from": "2026-12-08 19:00:00+00:00",
-      "to": "2026-12-15 18:00:00+00:00",
+      "from": "2026-09-18 07:00:00+00:00",
+      "to": "2026-12-17 06:00:00+00:00",
       "out_of_range_set_to_nan": {},
       "values_imputed": {},
-      "complete_rows": 168,
-      "still_missing_pct": {}
+      "complete_rows": 2160,
+      "still_missing_pct": {
+        "aqi_ow": 4.4,
+        "pm25_ow": 4.4,
+        "pm10_ow": 4.4,
+        "no2_ow": 4.4,
+        "o3_ow": 4.4,
+        "so2_ow": 4.4,
+        "co_ow": 4.4
+      }
     },
     "lahore": {
-      "rows_in": 168,
-      "rows_out": 168,
+      "rows_in": 2160,
+      "rows_out": 2160,
       "hours_added_by_grid": 0,
-      "from": "2026-12-08 19:00:00+00:00",
-      "to": "2026-12-15 18:00:00+00:00",
+      "from": "2026-09-18 07:00:00+00:00",
+      "to": "2026-12-17 06:00:00+00:00",
       "out_of_range_set_to_nan": {},
       "values_imputed": {},
-      "complete_rows": 168,
-      "still_missing_pct": {}
-    },
-    "riyadh": {
-      "rows_in": 168,
-      "rows_out": 168,
-      "hours_added_by_grid": 0,
-      "from": "2026-12-08 19:00:00+00:00",
-      "to": "2026-12-15 18:00:00+00:00",
-      "out_of_range_set_to_nan": {
-        "aqi_us": 143,
-        "pm10": 68
-      },
-      "values_imputed": {
-        "pm10": 6
-      },
-      "complete_rows": 25,
+      "complete_rows": 2160,
       "still_missing_pct": {
-        "aqi_us": 85.1,
-        "pm10": 41.7
+        "aqi_ow": 5.6,
+        "pm25_ow": 5.6,
+        "pm10_ow": 5.6,
+        "no2_ow": 5.6,
+        "o3_ow": 5.6,
+        "so2_ow": 5.6,
+        "co_ow": 5.6
       }
     }
   }

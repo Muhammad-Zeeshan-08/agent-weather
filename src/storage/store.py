@@ -69,23 +69,33 @@ def _prepare(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- local backend
-def _save_local(df: pd.DataFrame) -> None:
-    if LOCAL_PATH.exists():
-        old = pd.read_parquet(LOCAL_PATH)
+def _local_path(fg_name: str) -> Path:
+    """One local file PER feature group. The default (raw) group keeps the old file name, so
+    raw rows and engineered features (different columns) never get mixed in one file."""
+    if fg_name == DEFAULT_FG_NAME:
+        return LOCAL_PATH
+    return LOCAL_PATH.with_name(f"{fg_name}.parquet")
+
+
+def _save_local(df: pd.DataFrame, fg_name: str = DEFAULT_FG_NAME) -> None:
+    path = _local_path(fg_name)
+    if path.exists():
+        old = pd.read_parquet(path)
         df = pd.concat([old, df], ignore_index=True)
         df = _prepare(df)  # dedupe + sort again after merging old and new rows
 
     # Atomic write (2 steps) so existing file stays safe if interrupted:
-    tmp = LOCAL_PATH.with_suffix(".tmp")
+    tmp = path.with_suffix(".tmp")
     df.to_parquet(tmp, index=False)  # S1: write to temp file first
-    os.replace(tmp, LOCAL_PATH)      # S2: swap temp file with original
-    log.info("Saved %d rows locally -> %s", len(df), LOCAL_PATH)
+    os.replace(tmp, path)            # S2: swap temp file with original
+    log.info("Saved %d rows locally -> %s", len(df), path)
 
 
-def _load_local() -> pd.DataFrame:
-    if not LOCAL_PATH.exists():
+def _load_local(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
+    path = _local_path(fg_name)
+    if not path.exists():
         return pd.DataFrame()
-    return pd.read_parquet(LOCAL_PATH)
+    return pd.read_parquet(path)
 
 
 # ---------------------------------------------------------------- hopsworks backend
@@ -138,7 +148,7 @@ def save_features(df: pd.DataFrame, fg_name: str = DEFAULT_FG_NAME) -> str:
     backend = _backend()
 
     if backend == "local":
-        _save_local(df)
+        _save_local(df, fg_name)
         return "local"
 
     try:
@@ -148,7 +158,7 @@ def save_features(df: pd.DataFrame, fg_name: str = DEFAULT_FG_NAME) -> str:
         if backend == "hopsworks":
             raise
         log.warning("Hopsworks save failed (%s: %s). Using LOCAL fallback.", type(e).__name__, e)
-        _save_local(df)
+        _save_local(df, fg_name)
         return "local"
 
 
@@ -157,7 +167,7 @@ def load_features(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
     backend = _backend()
 
     if backend == "local":
-        df = _load_local()
+        df = _load_local(fg_name)
     else:
         try:
             df = _load_hopsworks(fg_name)
@@ -165,7 +175,7 @@ def load_features(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
             if backend == "hopsworks":
                 raise
             log.warning("Hopsworks load failed (%s: %s). Using LOCAL fallback.", type(e).__name__, e)
-            df = _load_local()
+            df = _load_local(fg_name)
 
     if df.empty:
         return df
@@ -177,7 +187,11 @@ def load_features(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- quick manual test
 if __name__ == "__main__":
+    import tempfile  # the demo writes to a throw-away folder, never to the real data files
+
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    LOCAL_PATH = Path(tempfile.mkdtemp()) / "demo.parquet"
+    os.environ["STORAGE_BACKEND"] = "local"
 
     test = pd.DataFrame({
         "city": ["karachi"],

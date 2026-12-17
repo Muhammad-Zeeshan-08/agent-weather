@@ -1,0 +1,38 @@
+# Manual workflow: load HISTORY into Hopsworks from Linux (your Windows PC cannot reach the feature store).
+# GitHub -> Actions -> "Backfill history" -> Run workflow. Run it once, then enable the hourly job.
+# Step 1 saves raw history to the raw feature group, step 2 builds features + targets and saves them.
+name: Backfill history
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "How many past days to backfill (1-92)"
+        default: "90"
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install "hopsworks==5.2.*" pandas numpy pyarrow requests python-dotenv deltalake confluent-kafka
+      - name: Backfill raw history
+        run: python -m src.ingestion.historical_backfill --days "${{ github.event.inputs.days }}" --save-store
+        env:
+          STORAGE_BACKEND: hopsworks
+          HOPSWORKS_WAIT: "1"
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}
+      - name: Build features and targets
+        run: python -m scripts.run_feature_pipeline --save-store
+        env:
+          STORAGE_BACKEND: hopsworks
+          HOPSWORKS_WAIT: "1"
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}

@@ -74,3 +74,26 @@ def test_composite_key_deduplication_on_append(isolated_local_store):
     # Karachi's temperature should reflect the latest update (29.5, not 27.0)
     karachi_temp = loaded.loc[loaded["city"] == "karachi", "temp_ow"].iloc[0]
     assert karachi_temp == 29.5
+
+
+def test_each_feature_group_has_its_own_local_file(isolated_local_store):
+    ts = pd.Timestamp("2026-12-10 08:00:00", tz="UTC")
+    save_features(pd.DataFrame({"city": ["karachi"], TIME_COL: [ts], "temp_ow": [27.0]}))
+    save_features(pd.DataFrame({"city": ["karachi"], TIME_COL: [ts], "hour": [8], "is_train_ready": [True]}),
+                  "agentweather_model_features")
+
+    raw, feats = load_features(), load_features("agentweather_model_features")
+    assert list(raw.columns) == ["city", TIME_COL, "temp_ow"]          # raw file untouched by features
+    assert "is_train_ready" in feats.columns and "temp_ow" not in feats.columns
+    assert (isolated_local_store.parent / "agentweather_model_features.parquet").exists()
+
+
+def test_demo_block_does_not_touch_the_real_store_file():
+    import subprocess, sys
+    from pathlib import Path
+    real = store.LOCAL_PATH
+    before = real.stat().st_mtime if real.exists() else None
+    subprocess.run([sys.executable, "-m", "src.storage.store"], cwd=Path(store.__file__).resolve().parents[2],
+                   capture_output=True, timeout=120)
+    after = real.stat().st_mtime if real.exists() else None
+    assert before == after

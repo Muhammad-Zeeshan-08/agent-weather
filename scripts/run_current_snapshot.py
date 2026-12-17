@@ -4,6 +4,7 @@ import logging
 import sys
 
 from src.ingestion.snapshot import fetch_all_current_snapshots
+from src.storage.schemas import RAW_FG_NAME, to_raw_schema
 from src.storage.store import save_features
 
 
@@ -15,7 +16,7 @@ def main() -> int:
     print("\nCollected current snapshots:")
     print(df.to_string(index=False))
 
-    backend = save_features(df)
+    backend = save_features(to_raw_schema(df), RAW_FG_NAME)
     print(f"\nSaved using backend: {backend}")
     print(f"Rows collected: {len(df)}")
     print(f"Cities saved: {sorted(df['city'].unique())}")

@@ -66,8 +66,26 @@ def test_aqicn_time_uses_real_utc_offset():
 
 def test_aqicn_station_in_another_city_is_rejected():
     ahmedabad = (23.04, 72.45)  # the wrong station we really received once
-    with pytest.raises(ValueError):
-        parse_aqicn(_aqicn(geo=ahmedabad))
+    with pytest.raises(ValueError, match="km from Karachi"):
+        parse_aqicn(_aqicn(geo=ahmedabad), now=pd.Timestamp("2026-12-10T12:00:00Z"))
+
+
+def test_aqicn_stale_reading_is_rejected():
+    # reading at 08:00 UTC, "now" is 3 days later (limit is 6 hours)
+    with pytest.raises(ValueError, match="stale"):
+        parse_aqicn(_aqicn(), now=pd.Timestamp("2026-12-13T08:00:00Z"))
+
+
+def test_aqicn_without_iso_timestamp_is_rejected_not_guessed():
+    payload = _aqicn()
+    del payload["data"]["time"]["iso"]   # only the ambiguous "v" is left
+    with pytest.raises(ValueError, match="ISO timestamp"):
+        parse_aqicn(payload, now=pd.Timestamp("2026-12-10T12:00:00Z"))
+
+
+def test_aqicn_future_timestamp_is_rejected():
+    with pytest.raises(ValueError, match="future"):
+        parse_aqicn(_aqicn(), now=pd.Timestamp("2026-12-10T06:00:00Z"))
 
 
 def test_aqicn_error_status_raises():
@@ -97,5 +115,6 @@ def test_sources_merge_on_the_same_hour():
         "carbon_monoxide": [250]}})
     ow = parse_openweather_air({"list": [{"dt": int(pd.Timestamp("2026-12-10 08:20", tz="UTC").timestamp()),
         "main": {"aqi": 3}, "components": {"pm2_5": 41.0}}]})
-    merged = w.merge(a, on=TIME_COL, how="outer").merge(ow, on=TIME_COL, how="outer")
+    keys = ["city", TIME_COL]  # the same keys the real pipeline merges on
+    merged = w.merge(a, on=keys, how="outer").merge(ow, on=keys, how="outer")
     assert len(merged) == 1  # all three sources land on the same hour -> ONE row

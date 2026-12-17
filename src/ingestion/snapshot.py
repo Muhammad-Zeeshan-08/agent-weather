@@ -124,6 +124,7 @@ if __name__ == "__main__":
         print("\nFAILED CITIES:", failed)
 
     if args.save:
+        from src.storage.schemas import RAW_FG_NAME, to_raw_schema
         from src.storage.store import save_features
-        backend = save_features(snap)
+        backend = save_features(to_raw_schema(snap), RAW_FG_NAME)
         log.info("Snapshot saved (%d rows) to backend: %s", len(snap), backend)
