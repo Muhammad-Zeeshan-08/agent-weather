@@ -9,7 +9,7 @@ Which backend is used is chosen with the STORAGE_BACKEND environment variable:
     hopsworks             -> Hopsworks Feature Store. If it fails, we RAISE (fail loudly). This will Use on GitHub Actions and for the final submission.
     Fallback    (auto)    -> try Hopsworks, fall back to local with a loud WARNING. Only for my own machine while Hopsworks is blocked.
 """
-
+from src.storage.schemas import RAW_FG_NAME, to_raw_schema
 import logging
 import os
 from functools import lru_cache
@@ -145,6 +145,8 @@ def _backend() -> str:
 def save_features(df: pd.DataFrame, fg_name: str = DEFAULT_FG_NAME) -> str:
     """Save features. Returns 'hopsworks' or 'local' so callers can log what really happened."""
     df = _storage_safe(df)
+    if fg_name == RAW_FG_NAME:
+        df = to_raw_schema(df)
     df = _prepare(df)
     backend = _backend()
 

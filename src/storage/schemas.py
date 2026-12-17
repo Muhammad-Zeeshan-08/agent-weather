@@ -19,7 +19,7 @@ RAW_COLUMNS = ["city", TIME_COL] + list(OPENMETEO_TO_CLEAN) + OPENWEATHER_AIR
 
 
 def to_raw_schema(df: pd.DataFrame) -> pd.DataFrame:
-    """Keep only RAW_COLUMNS (missing ones become NaN) with consistent float64 types."""
+    """Enforce fixed columns and float64 types on all numeric fields across every writer."""
     out = df.copy()
     out.columns = [str(c).strip().lower() for c in out.columns]
     for col in RAW_COLUMNS:
