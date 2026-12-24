@@ -35,6 +35,10 @@ def raw_history(city, hours=120, end=END, seed=0, **overrides) -> pd.DataFrame:
 def local_store(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "LOCAL_PATH", tmp_path / "raw.parquet")
     monkeypatch.setenv("STORAGE_BACKEND", "local")
+
+    def offline(**kw):
+        raise RuntimeError("no internet in tests")
+    monkeypatch.setattr(hp, "fetch_history", offline)
     return tmp_path
 
 
@@ -133,6 +137,38 @@ def test_hourly_run_without_enough_history_saves_no_feature_rows(local_store):
     result = hp.run(("karachi",), fetch=fake_fetch(END))     # store is empty: only 1 raw row exists
     assert result["feature_rows_saved"] == 0 and result["feature_backend"] is None
     assert result["raw_rows_saved"] == 1
+
+
+def fake_history(end):
+    """Stands in for fetch_history: complete hourly rows up to `end`."""
+    def fetch(days, cities):
+        return pd.concat([raw_history(c, days * 24, end) for c in cities], ignore_index=True), {}
+    return fetch
+
+
+def test_hourly_run_refills_hours_that_the_scheduler_missed(local_store, monkeypatch):
+    # the job last ran 8 hours ago, so 7 hours per city are missing: too long for imputation
+    seed_raw_store(end=END - pd.Timedelta(hours=8))
+    broken = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert broken["hours_missing"] == 14 and broken["hours_refilled"] == 0
+    assert broken["latest_forecast_hour"]["karachi"] != str(END)   # stuck at the last hour before the hole
+
+    monkeypatch.setattr(hp, "fetch_history", fake_history(END - pd.Timedelta(hours=1)))
+    fixed = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert fixed["hours_refilled"] == 14
+    assert fixed["latest_forecast_hour"] == {"karachi": str(END), "lahore": str(END)}
+    assert hp.run(("karachi", "lahore"), fetch=fake_fetch(END))["hours_missing"] == 0   # stays fixed
+
+
+def test_hourly_run_survives_a_total_snapshot_failure(local_store, monkeypatch):
+    seed_raw_store(end=END - pd.Timedelta(hours=3))
+    monkeypatch.setattr(hp, "fetch_history", fake_history(END - pd.Timedelta(hours=1)))
+
+    def down(cities, now=None):
+        raise RuntimeError("No city snapshot could be collected")
+    result = hp.run(("karachi", "lahore"), fetch=down, now=END)
+    assert result["stale_cities"] == [] and set(result["failures"]) == {"karachi", "lahore"}
+    assert result["latest_forecast_hour"]["karachi"] == str(END - pd.Timedelta(hours=1))
 
 
 # ------------------------------------------------------------------ schema + store
