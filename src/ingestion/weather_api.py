@@ -66,7 +66,7 @@ def parse_openmeteo_weather(data: dict, city: str = "karachi") -> pd.DataFrame:
     return df
 
 
-def fetch_openmeteo_weather(past_days: int = 7, city: str = "karachi") -> pd.DataFrame:
+def fetch_openmeteo_weather(past_days: int = 7, city: str = "karachi", **request) -> pd.DataFrame:
     """Past `past_days` days (max 92) up to the current hour. Values are model-based
     (weather analysis), not readings of a physical station: mention this in your report."""
     location = get_city(city)
@@ -79,7 +79,7 @@ def fetch_openmeteo_weather(past_days: int = 7, city: str = "karachi") -> pd.Dat
         "timezone": "UTC",                  # so every time we get is already UTC
         "wind_speed_unit": "ms",            # default is km/h; OpenWeather is m/s, so match it
     }
-    df = parse_openmeteo_weather(get_json(OPENMETEO_URL, params), city=location.key)
+    df = parse_openmeteo_weather(get_json(OPENMETEO_URL, params, **request), city=location.key)
     return drop_future(df, TIME_COL)
 
 

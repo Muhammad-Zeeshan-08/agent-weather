@@ -85,6 +85,7 @@ def fetch_openweather_air_history(
     end: pd.Timestamp,
     city: str = "karachi",
     chunk_days: int = 7,
+    **request,
 ) -> pd.DataFrame:
     if chunk_days <= 0:
         raise ValueError("chunk_days must be greater than 0")
@@ -101,7 +102,7 @@ def fetch_openweather_air_history(
             "start": int(t.timestamp()),
             "end": int(t_next.timestamp()),
         }
-        parts.append(parse_openweather_air(get_json(OW_AIR_HISTORY_URL, params), city=location.key))
+        parts.append(parse_openweather_air(get_json(OW_AIR_HISTORY_URL, params, **request), city=location.key))
         t = t_next
     df = pd.concat(parts, ignore_index=True) if parts else parse_openweather_air({}, city=location.key)
     return df.drop_duplicates(subset=["city", TIME_COL]).reset_index(drop=True)
@@ -235,7 +236,7 @@ def parse_openmeteo_air(data: dict, city: str = "karachi") -> pd.DataFrame:
     df.insert(0, "city", city.strip().lower())
     return df
 
-def fetch_openmeteo_air(past_days: int = 7, city: str = "karachi") -> pd.DataFrame:
+def fetch_openmeteo_air(past_days: int = 7, city: str = "karachi", **request) -> pd.DataFrame:
     location = get_city(city)
     params = {
         "latitude": location.latitude,
@@ -245,5 +246,5 @@ def fetch_openmeteo_air(past_days: int = 7, city: str = "karachi") -> pd.DataFra
         "forecast_days": 1,
         "timezone": "UTC",
     }
-    df = parse_openmeteo_air(get_json(OM_AIR_URL, params), city=location.key)
+    df = parse_openmeteo_air(get_json(OM_AIR_URL, params, **request), city=location.key)
     return drop_future(df, TIME_COL)

@@ -2,12 +2,14 @@
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 import scripts.run_feature_pipeline as fp
 import scripts.run_hourly_pipeline as hp
 import src.storage.store as store
 from src.preprocessing.cleaning import OPENWEATHER_AIR
 from src.storage.schemas import FEATURES_FG_NAME, RAW_COLUMNS, RAW_FG_NAME, to_raw_schema
+from src.utils import http
 from src.utils.config import TIME_COL
 
 END = pd.Timestamp("2026-12-16 10:00", tz="UTC")
@@ -202,7 +204,7 @@ def test_refill_works_without_openweather_history(local_store, monkeypatch):
     seed_raw_store(end=END - pd.Timedelta(hours=60))
     asked = {}
 
-    def open_meteo_only(days, cities, optional=()):
+    def open_meteo_only(days, cities, optional=(), **request):
         asked["optional"] = optional
         rows, _ = fake_history(END - pd.Timedelta(hours=1))(days, cities)
         rows[OPENWEATHER_AIR] = np.nan
@@ -211,6 +213,34 @@ def test_refill_works_without_openweather_history(local_store, monkeypatch):
     result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
     assert asked["optional"] == ("OpenWeather air history",)
     assert result["latest_forecast_hour"] == {"karachi": str(END), "lahore": str(END)}
+
+
+def test_snapshot_is_saved_even_if_the_store_cannot_be_read(local_store, monkeypatch):
+    seed_raw_store()
+
+    def broken(name):
+        raise RuntimeError("read timeout")
+    with monkeypatch.context() as m:
+        m.setattr(hp, "load_features", broken)
+        with pytest.raises(RuntimeError, match="read timeout"):   # the job is red ...
+            hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    saved = store.load_features(RAW_FG_NAME)
+    assert saved.groupby("city")[TIME_COL].max().eq(END).all()     # ... but the new hour is stored
+
+
+def test_a_dead_history_api_cannot_use_up_the_job_time(monkeypatch):
+    """Every request times out. Add up the waiting time instead of really waiting."""
+    waited = []
+
+    def timeout(url, params=None, timeout=0):
+        waited.append(timeout)
+        raise requests.Timeout("slow")
+    monkeypatch.setenv("OPENWEATHER_API_KEY", "test")
+    monkeypatch.setattr(http.requests, "get", timeout)
+    monkeypatch.setattr(http.time, "sleep", waited.append)
+    gaps = pd.DataFrame({"city": ["karachi", "lahore"], TIME_COL: [END, END]})
+    assert hp.refill(gaps, hp.LOOKBACK_HOURS).empty
+    assert waited and sum(waited) < 5 * 60
 
 
 def test_rows_with_empty_columns_are_refilled_later(local_store, monkeypatch):

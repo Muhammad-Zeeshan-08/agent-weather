@@ -41,11 +41,12 @@ def _ensure_city(df: pd.DataFrame, city_key: str) -> pd.DataFrame:
 
 
 def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timestamp,
-                        optional: tuple[str, ...] = ()) -> pd.DataFrame:
+                        optional: tuple[str, ...] = (), **request) -> pd.DataFrame:
     sources = [
-        ("Open-Meteo weather", lambda: fetch_openmeteo_weather(past_days=days, city=key)),
-        ("Open-Meteo air", lambda: fetch_openmeteo_air(past_days=days, city=key)),
-        ("OpenWeather air history", lambda: fetch_openweather_air_history(start=start, end=end, city=key)),
+        ("Open-Meteo weather", lambda: fetch_openmeteo_weather(past_days=days, city=key, **request)),
+        ("Open-Meteo air", lambda: fetch_openmeteo_air(past_days=days, city=key, **request)),
+        ("OpenWeather air history", lambda: fetch_openweather_air_history(start=start, end=end, city=key,
+                                                                          **request)),
     ]
 
     frames, failures = [], []
@@ -72,8 +73,9 @@ def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timest
     return merged
 
 
-def fetch_history(days: int = 7, cities=ACTIVE_CITIES, optional: tuple[str, ...] = ()):
-    """Returns (DataFrame, {city: error message}). Raises only if NO city succeeded."""
+def fetch_history(days: int = 7, cities=ACTIVE_CITIES, optional: tuple[str, ...] = (), **request):
+    """Returns (DataFrame, {city: error message}). Raises only if NO city succeeded.
+    `request` goes to http.get_json, for example retries=2, timeout=20."""
     if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 92:
         raise ValueError(
             "days must be an integer between 1 and 92 "
@@ -87,7 +89,7 @@ def fetch_history(days: int = 7, cities=ACTIVE_CITIES, optional: tuple[str, ...]
     for city_key in cities:
         key = get_city(city_key).key
         try:
-            all_cities.append(_fetch_city_history(key, days, start, end, optional))
+            all_cities.append(_fetch_city_history(key, days, start, end, optional, **request))
         except Exception as exc:
             failures[key] = str(exc)
             log.error("City %s skipped: %s", key, exc)

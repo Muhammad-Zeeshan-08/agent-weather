@@ -38,6 +38,9 @@ log = logging.getLogger(__name__)
 
 LOOKBACK_HOURS = 96   # 24 (lag) + 24 (rolling) + 24 (target) + margin
 KEYS = ["city", TIME_COL]
+# 2 cities x 3 sources x 2 tries x 20 s = about 4 minutes at worst. With the normal limits a dead API
+# would need 18 minutes, but the workflow is stopped after 15 and would lose the new hour as well.
+REFILL_REQUEST = {"retries": 2, "timeout": 20}
 MAX_AGE_HOURS = 2     # a city whose newest raw row or forecast row is older than this counts as failed
 
 
@@ -58,7 +61,7 @@ def refill(gaps: pd.DataFrame, lookback_hours: int) -> pd.DataFrame:
     is enough to forecast from the current hour. The empty columns are refilled by a later run."""
     try:
         fetched, failed = fetch_history(days=lookback_hours // 24 + 1, cities=sorted(gaps["city"].unique()),
-                                        optional=("OpenWeather air history",))
+                                        optional=("OpenWeather air history",), **REFILL_REQUEST)
     except Exception as exc:
         log.warning("Could not refill missing hours: %s", exc)
         return pd.DataFrame(columns=RAW_COLUMNS)
@@ -89,7 +92,12 @@ def run(cities=ACTIVE_CITIES, now: pd.Timestamp | None = None,
         newest = (pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)).floor("h")
 
     # 2. recent raw history + the rows we just fetched (the fresh rows win on the same hour)
-    stored = load_features(RAW_FG_NAME)
+    try:
+        stored = load_features(RAW_FG_NAME)
+    except Exception:
+        if not raw_rows.empty:
+            save_features(raw_rows, RAW_FG_NAME)   # never lose the hour that was already fetched
+        raise
     history = pd.concat([to_raw_schema(f) for f in (stored, raw_rows) if not f.empty] or [raw_rows],
                         ignore_index=True)
     history["city"] = history["city"].astype(str).str.lower()
