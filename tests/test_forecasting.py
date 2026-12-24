@@ -7,11 +7,12 @@ import pytest
 
 import scripts.run_training_pipeline as training
 import src.forecasting.registry as registry
-from src.forecasting.baseline import NaiveModel
+from src.forecasting.baseline import NaiveModel, change_base
 from src.forecasting.classical_ml import INPUT_COLUMNS, ClassicalModel, make_inputs
 from src.forecasting.deep_learning import SEQUENCE_COLUMNS, LstmModel, make_windows
 from src.forecasting.evaluation import (METRICS, MODEL_TARGETS, circular_metrics, clip_predictions,
                                         regression_metrics, score_predictions, skill, time_split)
+from src.forecasting.shap_explain import explain, explain_winners
 from src.forecasting.statistical import SarimaxModel, _build, _hourly, daily_waves, forecast_24h
 from src.preprocessing.cleaning import clean_dataset
 from src.preprocessing.feature_engineering import FEATURE_COLUMNS, FLAG_COLUMNS, build_feature_table
@@ -176,6 +177,39 @@ def test_lstm_early_stopping_keeps_the_24h_gap(table, monkeypatch):
     n = len(make_windows(train)[1])
     assert seen["stop"] == pytest.approx(0.1 * n, abs=2)            # the newest 10 %
     assert seen["fit"] == n - seen["stop"] - 2 * 24                 # 24 hours of 2 cities are used by neither
+
+
+# ------------------------------------------------------------------ SHAP
+@pytest.mark.parametrize("name", ["ridge", "random_forest", "lstm"])
+@pytest.mark.parametrize("target", ["target_temperature_c_24h", "target_aqi_us_24h"])
+def test_shap_parts_add_up_to_the_prediction(table, fitted, name, target):
+    """The parts of one row, minus the parts of another row, must equal the difference of the predictions.
+    Values of another target would not add up."""
+    parts = time_split(table, 7, 5)
+    rows = parts["val"].iloc[::12]
+    values, X = explain(fitted[name], target, parts["train"], table, rows, samples=1000)
+    assert values.shape == X.shape == (len(rows), X.shape[1])
+    change = (fitted[name].predict(table)[target] - change_base(table)[target]).loc[rows.index].to_numpy()
+    parts_sum, change = values.sum(axis=1), change - change.mean()
+    parts_sum = parts_sum - parts_sum.mean()
+    if name == "lstm":          # its method is an estimate
+        assert np.corrcoef(parts_sum, change)[0, 1] > 0.95
+    else:
+        np.testing.assert_allclose(parts_sum, change, atol=1e-6)
+
+
+def test_shap_explains_the_winner_and_removes_old_plots(table, fitted, tmp_path):
+    (tmp_path / "shap_summary_wind_speed_ms_24h.png").write_bytes(b"old")
+    winners = {"temperature_c": "random_forest", "aqi_us": "ridge", "wind_speed_ms": "sarimax"}
+    parts = time_split(table, 7, 5)
+    result = explain_winners(fitted, winners, table, parts, tmp_path, max_rows=20)
+    assert dict(result.groupby("target")["model"].first()) == {"temperature_c_24h": "random_forest", "aqi_us_24h": "ridge"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["shap_summary_aqi_us_24h.png",
+                                                          "shap_summary_temperature_c_24h.png"]
+    rows = parts["val"].sample(20, random_state=42)
+    values, X = explain(fitted["ridge"], "target_aqi_us_24h", parts["train"], table, rows)
+    saved = result[result["target"] == "aqi_us_24h"].set_index("feature")["importance"]
+    np.testing.assert_allclose(saved[X.columns], np.abs(values).mean(axis=0))
 
 
 # ------------------------------------------------------------------ fair comparison

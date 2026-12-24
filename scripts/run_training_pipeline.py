@@ -9,7 +9,7 @@ The TRAINING job (daily on GitHub Actions, or by hand):
   4. per metric: the model with the smallest validation RMSE is the winner
   5. train the winners again on ALL labelled rows (so they also know the newest weeks) and register
      them, but only if they beat the naive baseline and the model type that is registered now
-  6. write reports/model_metrics.json, reports/model_comparison.md and the SHAP plots
+  6. write reports/model_metrics.json, reports/model_comparison.md and the SHAP plots of the winners
 
 Usage:
     python -m scripts.run_training_pipeline
@@ -182,9 +182,9 @@ def main() -> None:
     print(text)
 
     if not args.skip_shap:
-        from src.forecasting.shap_explain import explain_forest
-        importance = explain_forest(fitted["random_forest"], parts["val"], REPORTS / "shap")
-        importance.round(5).to_csv(REPORTS / "shap" / "importance.csv", index_label="feature")
+        from src.forecasting.shap_explain import explain_winners
+        importance = explain_winners(fitted, winners, table, parts, REPORTS / "shap")
+        importance.round(5).to_csv(REPORTS / "shap" / "importance.csv", index=False)
 
 
 if __name__ == "__main__":
