@@ -156,6 +156,28 @@ def test_lstm_windows_end_at_their_own_row(table):
     np.testing.assert_allclose(x[i, :, temperature], table["temperature_c"].to_numpy()[end - 47:end + 1], rtol=1e-6)
 
 
+def test_ridge_search_keeps_time_order_and_the_24h_gap(table):
+    train = time_split(table, 7, 5)["train"].sort_values([TIME_COL, "city"])
+    folds = list(ClassicalModel("ridge").model.cv.split(train))
+    assert len(folds) == 4
+    for fit_rows, check_rows in folds:
+        newest, oldest = train[TIME_COL].iloc[fit_rows].max(), train[TIME_COL].iloc[check_rows].min()
+        assert newest + pd.Timedelta(hours=24) < oldest
+
+
+def test_lstm_early_stopping_keeps_the_24h_gap(table, monkeypatch):
+    seen = {}
+
+    def spy(self, seed, x_fit, y_fit, x_stop, y_stop):
+        seen["fit"], seen["stop"] = len(x_fit), len(x_stop)
+    monkeypatch.setattr(LstmModel, "_train_one", spy)
+    train = time_split(table, 7, 5)["train"]
+    LstmModel(seeds=(1,)).fit(train)
+    n = len(make_windows(train)[1])
+    assert seen["stop"] == pytest.approx(0.1 * n, abs=2)            # the newest 10 %
+    assert seen["fit"] == n - seen["stop"] - 2 * 24                 # 24 hours of 2 cities are used by neither
+
+
 # ------------------------------------------------------------------ fair comparison
 class ShiftModel:
     """A stand-in model: naive plus a fixed error, without predictions where `blind` is True."""
