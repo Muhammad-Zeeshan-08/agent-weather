@@ -156,6 +156,56 @@ def test_lstm_windows_end_at_their_own_row(table):
     np.testing.assert_allclose(x[i, :, temperature], table["temperature_c"].to_numpy()[end - 47:end + 1], rtol=1e-6)
 
 
+# ------------------------------------------------------------------ fair comparison
+class ShiftModel:
+    """A stand-in model: naive plus a fixed error, without predictions where `blind` is True."""
+    def __init__(self, name, error, blind=lambda t: t.isna()):
+        self.name, self.error, self.blind = name, error, blind
+
+    def fit(self, train):
+        self.newest_training_hour = train[TIME_COL].max()
+        return self
+
+    def predict(self, table):
+        out = NaiveModel().predict(table)[MODEL_TARGETS] + self.error
+        out.loc[self.blind(table[TIME_COL])] = np.nan
+        return out
+
+
+def test_all_models_are_scored_on_the_same_rows(table):
+    start = time_split(table, 7, 5)["val"][TIME_COL].min()
+    families = {"naive": NaiveModel, "full": lambda: ShiftModel("full", 0.1),
+                "gap": lambda: ShiftModel("gap", 0.1, lambda t: (t >= start) & (t < start + pd.Timedelta(hours=24)))}
+    scores, _, parts = training.compare(table, families, val_days=7, test_days=5)
+    for by_model in scores["val"].values():
+        assert {s["n"] for s in by_model.values()} == {len(parts["val"]) - 2 * 24}
+        assert by_model["gap"]["rmse"] == pytest.approx(by_model["full"]["rmse"])   # same errors, same score
+
+
+def test_a_model_that_misses_too_many_rows_cannot_win(table):
+    start = time_split(table, 7, 5)["val"][TIME_COL].min()
+    families = {"naive": NaiveModel, "full": lambda: ShiftModel("full", 5.0),
+                "gap": lambda: ShiftModel("gap", 0.0, lambda t: (t >= start) & (t < start + pd.Timedelta(hours=72)))}
+    scores, _, parts = training.compare(table, families, val_days=7, test_days=5)
+    assert set(scores["val"]["aqi_us"]) == {"naive", "full"}
+    assert scores["val"]["aqi_us"]["full"]["n"] == len(parts["val"])
+    assert set(training.pick_winners(scores).values()) == {"full"}
+
+
+def test_models_are_trained_on_the_training_part_only(table):
+    _, fitted, parts = training.compare(table, {"naive": NaiveModel, "spy": lambda: ShiftModel("spy", 1.0)}, 7, 5)
+    assert fitted["spy"].newest_training_hour == parts["train"][TIME_COL].max()
+
+
+def test_winner_is_chosen_on_validation_and_needs_a_score():
+    nan = float("nan")
+    scores = {"val": {"aqi_us": {"naive": {"rmse": 1.0}, "a": {"rmse": nan}, "b": {"rmse": 5.0}, "c": {"rmse": 9.0}}},
+              "test": {"aqi_us": {"naive": {"rmse": 1.0}, "a": {"rmse": 0.1}, "b": {"rmse": 9.0}, "c": {"rmse": 2.0}}}}
+    assert training.pick_winners(scores) == {"aqi_us": "b"}
+    with pytest.raises(RuntimeError, match="No model has a validation score"):
+        training.pick_winners({"val": {"aqi_us": {"naive": {"rmse": 1.0}, "a": {"rmse": nan}}}})
+
+
 # ------------------------------------------------------------------ registry
 @pytest.fixture
 def local_registry(tmp_path, monkeypatch):

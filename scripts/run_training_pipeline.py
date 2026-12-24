@@ -38,6 +38,7 @@ from src.utils.config import BASE_DIR, TIME_COL
 
 log = logging.getLogger(__name__)
 REPORTS = BASE_DIR / "reports"
+MIN_COVERAGE = 0.8   # a model must predict at least this share of the validation and of the test rows
 
 # name -> function that makes a new, untrained model
 FAMILIES = {
@@ -65,22 +66,35 @@ def load_table(cities=ACTIVE_CITIES) -> pd.DataFrame:
 
 
 def compare(table: pd.DataFrame, families=FAMILIES, val_days: int = 14, test_days: int = 7):
-    """Train every family once. Returns (scores[period][metric][model], fitted models, parts)."""
+    """Train every family once. Returns (scores[period][metric][model], fitted models, parts).
+
+    All models are scored on the SAME rows. After a hole in the data the LSTM has no prediction for up to
+    47 hours. Scoring it only on the remaining rows would compare it with a naive RMSE of other days.
+    A model that misses too many rows is left out, so that it cannot shrink the comparison for the rest."""
     parts = time_split(table, val_days, test_days)
     scores = {"val": {m: {} for m in METRICS}, "test": {m: {} for m in METRICS}}
-    fitted = {}
+    fitted, predictions = {}, {}
     for name, make in families.items():
         started = time.time()
         fitted[name] = make().fit(parts["train"])
-        predictions = fitted[name].predict(table)
-        for period in ("val", "test"):
-            rows = parts[period]
-            missing = predictions.loc[rows.index].isna().any(axis=1).sum()
-            if missing:
-                log.warning("%s has no prediction for %d of %d %s rows", name, missing, len(rows), period)
-            for metric, values in score_predictions(rows, predictions).items():
+        predictions[name] = fitted[name].predict(table)
+        log.info("%-13s trained in %.0f s", name, time.time() - started)
+
+    usable = {period: pd.DataFrame({name: p.loc[parts[period].index].notna().all(axis=1)
+                                    for name, p in predictions.items()}) for period in ("val", "test")}
+    kept = []
+    for name in families:
+        coverage = min(ok[name].mean() for ok in usable.values())
+        if name == "naive" or coverage >= MIN_COVERAGE:
+            kept.append(name)
+        else:
+            log.warning("%s is left out: it predicts only %.0f %% of the rows", name, coverage * 100)
+    for period, ok in usable.items():
+        rows = parts[period][ok[kept].all(axis=1)]
+        log.info("%s: scored %d of %d rows", period, len(rows), len(parts[period]))
+        for name in kept:
+            for metric, values in score_predictions(rows, predictions[name]).items():
                 scores[period][metric][name] = values
-        log.info("%-13s trained and scored in %.0f s", name, time.time() - started)
     for period in scores:
         for metric in METRICS:
             naive = scores[period][metric]["naive"]["rmse"]
@@ -90,9 +104,14 @@ def compare(table: pd.DataFrame, families=FAMILIES, val_days: int = 14, test_day
 
 
 def pick_winners(scores: dict) -> dict[str, str]:
-    """Smallest validation RMSE per metric. The naive baseline itself cannot win."""
-    return {metric: min((n for n in by_model if n != "naive"), key=lambda n: by_model[n]["rmse"])
-            for metric, by_model in scores["val"].items()}
+    """Smallest validation RMSE per metric. The naive baseline and models without a score cannot win."""
+    winners = {}
+    for metric, by_model in scores["val"].items():
+        rmse = {n: s["rmse"] for n, s in by_model.items() if n != "naive" and pd.notna(s["rmse"])}
+        if not rmse:
+            raise RuntimeError(f"No model has a validation score for {metric}")
+        winners[metric] = min(rmse, key=rmse.get)
+    return winners
 
 
 def register_winners(table: pd.DataFrame, scores: dict, winners: dict, families=FAMILIES) -> dict:
