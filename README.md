@@ -34,13 +34,13 @@ The winner is chosen on 14 validation days; the 7 test days come later and are n
 | Metric | Winner | Validation | Test |
 |---|---|---|---|
 | temperature_c | random_forest | +2 % | -1 % |
-| humidity_pct | random_forest | +9 % | 0 % |
+| humidity_pct | random_forest | +8 % | 0 % |
 | precip_mm | lstm | +25 % | +46 % |
 | rain_probability | ridge | +25 % | +34 % |
-| uv_index | random_forest | +1 % | +1 % |
+| uv_index | ridge | +1 % | +2 % |
 | wind_speed_ms | lstm | +10 % | +7 % |
-| wind_dir_deg | ridge | +4 % | +7 % |
-| aqi_us | ridge | +14 % | +14 % |
+| wind_dir_deg | lstm | +3 % | +10 % |
+| aqi_us | lstm | +9 % | +18 % |
 
 - AQI, wind and rain improve in both periods. For temperature, humidity and UV the test week shows **no real gain** over the
   baseline: these values are almost the same 24 h later, so the baseline is already strong.

@@ -49,7 +49,7 @@ class ClassicalModel:
             # try each alpha on later slices of the training period, never on random rows
             folds = TimeSeriesSplit(n_splits=4, gap=2 * HORIZON)  # 2 cities, so 48 rows = 24 hours
             self.model = GridSearchCV(make_pipeline(StandardScaler(), Ridge()),
-                                      {"ridge__alpha": [10, 100, 300, 1000, 3000]}, cv=folds,
+                                      {"ridge__alpha": [100, 300, 1000, 3000, 10000, 30000]}, cv=folds,
                                       scoring="r2")
         elif kind == "random_forest":
             self.model = RandomForestRegressor(n_estimators=200, max_depth=12, min_samples_leaf=20,
