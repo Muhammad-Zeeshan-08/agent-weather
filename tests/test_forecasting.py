@@ -1,0 +1,220 @@
+"""Tests for the split, the metrics and the models. Small synthetic data, no internet."""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import scripts.run_training_pipeline as training
+import src.forecasting.registry as registry
+from src.forecasting.baseline import NaiveModel
+from src.forecasting.classical_ml import INPUT_COLUMNS, ClassicalModel, make_inputs
+from src.forecasting.deep_learning import SEQUENCE_COLUMNS, LstmModel, make_windows
+from src.forecasting.evaluation import (METRICS, MODEL_TARGETS, circular_metrics, clip_predictions,
+                                        regression_metrics, score_predictions, skill, time_split)
+from src.forecasting.statistical import SarimaxModel, _build, _hourly, daily_waves, forecast_24h
+from src.preprocessing.cleaning import clean_dataset
+from src.preprocessing.feature_engineering import FEATURE_COLUMNS, FLAG_COLUMNS, build_feature_table
+from src.utils.config import TIME_COL
+from tests.test_pipelines import raw_history
+
+
+@pytest.fixture(scope="module")
+def table() -> pd.DataFrame:
+    """50 days of two synthetic cities, built with the real cleaning and feature code."""
+    hours = 50 * 24
+    raw = pd.concat([raw_history("karachi", hours), raw_history("lahore", hours, seed=1)], ignore_index=True)
+    rng = np.random.default_rng(3)
+    raw["precip_om"] = np.where(rng.random(len(raw)) < 0.05, 1.0, 0.0)
+    raw["us_aqi_om"] += np.where(raw["city"] == "lahore", 80, 0) + rng.normal(0, 3, len(raw))
+    clean, _ = clean_dataset(raw)
+    return build_feature_table(clean)
+
+
+# ------------------------------------------------------------------ split
+def test_split_is_chronological_with_a_24h_gap(table):
+    parts = time_split(table, val_days=7, test_days=5)
+    day = pd.Timedelta(hours=24)
+    for a, b in (("train", "val"), ("val", "test")):
+        # the newest target of part a (its hour + 24) is older than the first hour of part b
+        assert parts[a][TIME_COL].max() + day < parts[b][TIME_COL].min()
+    assert parts["val"].groupby("city").size().to_dict() == {"karachi": 168, "lahore": 168}
+    assert parts["test"].groupby("city").size().to_dict() == {"karachi": 120, "lahore": 120}
+
+
+def test_split_needs_enough_history(table):
+    with pytest.raises(ValueError, match="Not enough history"):
+        time_split(table, val_days=40, test_days=10)
+
+
+# ------------------------------------------------------------------ metrics
+def test_regression_metrics_by_hand():
+    m = regression_metrics([1, 2, 3, np.nan], [1, 2, 6, 5])
+    assert m["n"] == 3 and m["mae"] == pytest.approx(1.0) and m["rmse"] == pytest.approx(np.sqrt(3))
+    assert np.isnan(regression_metrics([0, 0], [0, 1])["r2"])      # constant truth: R2 is undefined
+
+
+def test_wind_direction_error_goes_the_short_way_round():
+    assert circular_metrics([350], [10])["mae"] == pytest.approx(20)
+    assert circular_metrics([10], [350])["mae"] == pytest.approx(20)
+
+
+def test_predictions_are_clipped_and_skill():
+    p = clip_predictions(pd.DataFrame({"target_rain_24h": [-0.1, 1.4], "target_precip_mm_24h": [-1, 3]}))
+    assert p["target_rain_24h"].tolist() == [0, 1] and p["target_precip_mm_24h"].tolist() == [0, 3]
+    assert skill(8, 10) == pytest.approx(0.2) and np.isnan(skill(1, 0))
+
+
+# ------------------------------------------------------------------ baseline
+def test_naive_predicts_the_value_24h_before_the_target_time(table):
+    pred = NaiveModel().fit(table).predict(table)
+    assert list(sorted(pred.columns)) == sorted(MODEL_TARGETS)
+    k = table[table["city"] == "karachi"].set_index(TIME_COL)
+    p = pred.loc[table["city"] == "karachi", "target_temperature_c_24h"].set_axis(k.index)
+    hour = k.index[100]
+    # the target of `hour` is the value at hour+24; naive must answer with the value at `hour`
+    assert k["target_temperature_c_24h"][hour] == k["temperature_c"][hour + pd.Timedelta(hours=24)]
+    assert p[hour] == k["temperature_c"][hour]
+
+
+def test_scores_cover_all_metrics(table):
+    rows = time_split(table, 7, 5)["test"]
+    scores = score_predictions(rows, NaiveModel().predict(table))
+    assert set(scores) == set(METRICS) and all(s["n"] == len(rows) for s in scores.values())
+    perfect = rows[MODEL_TARGETS]
+    assert all(s["rmse"] == pytest.approx(0, abs=1e-5) for s in score_predictions(rows, perfect).values())
+
+
+# ------------------------------------------------------------------ models
+def small_models():
+    return {
+        "naive": NaiveModel,
+        "sarimax": lambda: SarimaxModel(maxiter=5),
+        "ridge": lambda: ClassicalModel("ridge"),
+        "random_forest": lambda: ClassicalModel("random_forest"),
+        "lstm": lambda: LstmModel(max_epochs=2, seeds=(1,)),
+    }
+
+
+@pytest.fixture(scope="module")
+def fitted(table):
+    train = time_split(table, 7, 5)["train"]
+    return {name: make().fit(train) for name, make in small_models().items()}
+
+
+def test_every_model_predicts_every_target_for_the_newest_hour(table, fitted):
+    newest = table.groupby("city").tail(1).index
+    for name, model in fitted.items():
+        pred = model.predict(table)
+        assert sorted(pred.columns) == sorted(MODEL_TARGETS), name
+        assert pred.index.equals(table.index) and pred.loc[newest].notna().all(axis=None), name
+
+
+def test_predictions_never_use_the_future(table, fitted):
+    """Change everything after hour t: the forecasts made up to t must not move."""
+    t = table[TIME_COL].sort_values().iloc[-200]
+    changed = table.copy()
+    future = changed[TIME_COL] > t
+    numbers = [c for c in FEATURE_COLUMNS if c != "hour"] + ["wind_dir_deg"]
+    changed[numbers] = changed[numbers].astype(float)
+    changed.loc[future, numbers] = changed.loc[future, numbers] * 3 + 7
+    for name, model in fitted.items():
+        a = model.predict(table)[~future].to_numpy(float)
+        b = model.predict(changed)[~future].to_numpy(float)
+        np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-4, err_msg=name)
+
+
+def test_models_survive_missing_hours(table, fitted):
+    """The Feature Store only has complete rows, so hours can be missing between them."""
+    holes = table.drop(index=table.index[[300, 301, 302, 900]])
+    for name, model in fitted.items():
+        assert model.predict(holes).iloc[-1].notna().all(), name
+
+
+def test_model_inputs_have_no_target_flag_or_raw_angle(table):
+    assert not [c for c in INPUT_COLUMNS if c.startswith("target_") or c in FLAG_COLUMNS]
+    assert "wind_dir_deg" not in INPUT_COLUMNS
+    assert make_inputs(table).columns.tolist() == INPUT_COLUMNS
+
+
+def test_sarimax_shortcut_equals_the_official_forecast(table, fitted):
+    """forecast_24h() uses matrix algebra for speed; statsmodels step by step must agree."""
+    model, target = fitted["sarimax"], "target_temperature_c_24h"
+    series = _hourly(table, "lahore")[target]
+    fast = forecast_24h(series, model.order(target), model.params[("lahore", target)])
+    past = series.iloc[:700]
+    slow = _build(past, model.order(target)).filter(model.params[("lahore", target)]).forecast(
+        24, exog=daily_waves(series.index[700:724]))
+    assert fast.iloc[699] == pytest.approx(slow[-1], rel=1e-6)
+
+
+def test_lstm_windows_end_at_their_own_row(table):
+    x, rows = make_windows(table, window=48)
+    i = len(rows) // 2
+    temperature = SEQUENCE_COLUMNS.index("temperature_c")
+    end = rows[i]
+    np.testing.assert_allclose(x[i, :, temperature], table["temperature_c"].to_numpy()[end - 47:end + 1], rtol=1e-6)
+
+
+# ------------------------------------------------------------------ registry
+@pytest.fixture
+def local_registry(tmp_path, monkeypatch):
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setattr(registry, "LOCAL_REGISTRY", tmp_path)
+
+
+def test_registry_only_accepts_better_models(local_registry):
+    save = lambda s: registry.save_if_better("aqi_us", NaiveModel(), {"skill": s, "rmse": 1.0})
+    assert registry.load_champion("aqi_us") is None
+    assert not save(-0.1)["registered"]                      # worse than naive
+    assert not save(float("nan"))["registered"]
+    assert save(0.10)["version"] == 1
+    assert not save(0.05)["registered"]                      # worse than the current one
+    assert save(0.20)["version"] == 2
+    model, info = registry.load_champion("aqi_us")
+    assert model.name == "naive" and info["skill"] == 0.20
+
+
+def test_registry_on_hopsworks_uses_the_same_rule(monkeypatch):
+    """A small stand-in for the Hopsworks registry object, so the test needs no account."""
+    versions = []
+
+    class Entry:
+        def __init__(self, name, metrics, description):
+            self.name, self.training_metrics, self.version = name, metrics, None
+
+        def save(self, folder):
+            assert {p.name for p in Path(folder).iterdir()} == {"model.joblib", "info.json"}
+            self.version = len(versions) + 1
+            versions.append(self)
+
+    class Registry:
+        class python:
+            create_model = staticmethod(lambda **kw: Entry(**kw))
+
+        def get_models(self, name):
+            return [v for v in versions if v.name == name]
+
+    monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
+    monkeypatch.setattr(registry, "_model_registry", lambda: Registry())
+    save = lambda s: registry.save_if_better("uv_index", NaiveModel(), {"skill": s, "r2": float("nan")})
+    assert save(0.1)["version"] == 1 and not save(0.1)["registered"] and save(0.3)["version"] == 2
+    assert versions[-1].training_metrics == {"skill": 0.3}   # NaN is not sent
+
+
+# ------------------------------------------------------------------ whole training job
+def test_training_job_from_table_to_registered_models(table, local_registry):
+    families = {k: v for k, v in small_models().items() if k != "sarimax"}
+    scores, _, parts = training.compare(table, families, val_days=7, test_days=5)
+    winners = training.pick_winners(scores)
+    assert set(winners) == set(METRICS) and "naive" not in winners.values()
+    decisions = training.register_winners(table, scores, winners, families)
+    for metric, d in decisions.items():
+        assert d["registered"] == (scores["val"][metric][winners[metric]]["skill"] > 0)
+        if d["registered"]:
+            model, info = registry.load_champion(metric)
+            assert info["model"] == winners[metric]
+            assert model.predict(table).iloc[-1].notna().all()
+    meta = {"parts": {n: {"rows": len(p), "from": "a", "to": "b"} for n, p in parts.items()}}
+    text = training.comparison_markdown({"meta": meta, "winners": winners, **scores})
+    assert all(m in text for m in METRICS)
