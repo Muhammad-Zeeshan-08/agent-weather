@@ -9,7 +9,8 @@ The TRAINING job (daily on GitHub Actions, or by hand):
   4. per metric: the model with the smallest validation RMSE is the winner
   5. train the winners again on ALL labelled rows (so they also know the newest weeks) and register
      them, but only if they beat the naive baseline and the model type that is registered now
-  6. write reports/model_metrics.json, reports/model_comparison.md and the SHAP plots of the winners
+  6. repeat the comparison on earlier weeks, to see if the result is stable (only for the report)
+  7. write reports/model_metrics.json, reports/model_comparison.md and the SHAP plots of the winners
 
 Usage:
     python -m scripts.run_training_pipeline
@@ -22,6 +23,7 @@ import json
 import logging
 import time
 
+import numpy as np
 import pandas as pd
 
 from src.forecasting.baseline import NaiveModel
@@ -114,6 +116,46 @@ def pick_winners(scores: dict) -> dict[str, str]:
     return winners
 
 
+def scores_by_city(rows: pd.DataFrame, fitted: dict, winners: dict, table: pd.DataFrame) -> dict:
+    """Winner against naive inside each city. R2 over both cities together looks too good for AQI, because
+    knowing that Lahore has more smog than Karachi already explains a large part of the differences."""
+    predictions = {name: fitted[name].predict(table) for name in {"naive", *winners.values()}}
+    result = {metric: {} for metric in winners}
+    for metric, name in winners.items():
+        usable = rows[predictions[name].loc[rows.index].notna().all(axis=1)]
+        for city, part in usable.groupby("city"):
+            own, naive = (score_predictions(part, predictions[n])[metric] for n in (name, "naive"))
+            result[metric][city] = {**own, "skill": skill(own["rmse"], naive["rmse"])}
+    return result
+
+
+def rolling_weeks(table: pd.DataFrame, scores: dict, families=FAMILIES, weeks: int = 4,
+                  val_days: int = 14, test_days: int = 7) -> dict:
+    """Repeat the whole comparison as if today were 1, 2, ... test periods earlier.
+
+    One test week can be lucky. Here every week gets its own training, its own winners and its own test
+    days. The numbers are only for the report, nothing is chosen with them. `scores` = the newest week.
+    """
+    newest = table.loc[table["is_train_ready"], TIME_COL].max()
+    runs = [scores]
+    for back in range(1, weeks):
+        past = table[table[TIME_COL] <= newest - pd.Timedelta(days=back * test_days)].reset_index(drop=True)
+        try:
+            runs.append(compare(past, families, val_days, test_days)[0])
+        except ValueError as exc:
+            log.warning("Only %d test weeks are possible: %s", back, exc)
+            break
+    result = {}
+    for metric in METRICS:
+        week = [(pick_winners(run)[metric], run["test"][metric]) for run in runs]
+        n = [s[name]["n"] for name, s in week]
+        own = np.sqrt(np.average([s[name]["rmse"] ** 2 for name, s in week], weights=n))
+        naive = np.sqrt(np.average([s["naive"]["rmse"] ** 2 for _, s in week], weights=n))
+        result[metric] = {"winners": [name for name, _ in week], "skills": [s[name]["skill"] for name, s in week],
+                          "rmse": float(own), "naive_rmse": float(naive), "skill": skill(own, naive)}
+    return result
+
+
 def register_winners(table: pd.DataFrame, scores: dict, winners: dict, families=FAMILIES) -> dict:
     labelled = table[table["is_train_ready"]]
     final = {name: families[name]().fit(labelled) for name in sorted(set(winners.values()))}
@@ -148,6 +190,22 @@ def comparison_markdown(result: dict) -> str:
                 r2 = "-" if pd.isna(s["r2"]) else f"{s['r2']:.2f}"
                 cells.append(f"{s['rmse']:.3f} / {s['mae']:.3f} / {r2}")
             lines.append(f"| {metric} | " + " | ".join(cells) + " |")
+    if result.get("test_by_city"):
+        lines += ["", "## Test: the winner in each city", "", "| Metric | Winner | City | RMSE | Skill | R2 |",
+                  "|---|---|---|---|---|---|"]
+    for metric, cities in result.get("test_by_city", {}).items():
+        for city, s in cities.items():
+            r2 = "-" if pd.isna(s["r2"]) else f"{s['r2']:.2f}"
+            lines.append(f"| {metric} | {result['winners'][metric]} | {city} | {s['rmse']:.3f} | {s['skill']:+.2f} | {r2} |")
+    if result.get("rolling"):
+        count = len(result["rolling"]["aqi_us"]["skills"])
+        lines += ["", f"## Is it stable? {count} test weeks", "",
+                  "The whole comparison repeated with every date moved back by one test week at a time. Each week "
+                  "has its own winner, chosen on its own validation days. A week without rain has no skill (-).", "",
+                  "| Metric | RMSE | Naive RMSE | Skill over all weeks | Skill per week, newest first |", "|---|---|---|---|---|"]
+        for metric, s in result["rolling"].items():
+            cells = [f"{'-' if pd.isna(v) else format(v, '+.2f')} {name}" for name, v in zip(s["winners"], s["skills"])]
+            lines.append(f"| {metric} | {s['rmse']:.3f} | {s['naive_rmse']:.3f} | {s['skill']:+.2f} | {', '.join(cells)} |")
     lines += ["", "`wind_dir_deg` errors are degrees along the shorter way round. For `rain_probability` "
               "RMSE is the square root of the Brier score, and R2 near 0 means \"no better than always "
               "saying the average rain chance\"."]
@@ -159,6 +217,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train, compare and register the 24 h models")
     parser.add_argument("--val-days", type=int, default=14)
     parser.add_argument("--test-days", type=int, default=7)
+    parser.add_argument("--weeks", type=int, default=4, help="Test weeks for the stability table (1 = skip)")
     parser.add_argument("--skip-shap", action="store_true")
     parser.add_argument("--no-register", action="store_true", help="Only compare, do not save models")
     args = parser.parse_args()
@@ -170,7 +229,11 @@ def main() -> None:
 
     result = {"meta": {"parts": {name: {"rows": int(len(p)), "from": str(p[TIME_COL].min()),
                                         "to": str(p[TIME_COL].max())} for name, p in parts.items()}},
-              "winners": winners, "val": scores["val"], "test": scores["test"]}
+              "winners": winners, "val": scores["val"], "test": scores["test"],
+              "test_by_city": scores_by_city(parts["test"], fitted, winners, table)}
+    if args.weeks > 1:
+        result["rolling"] = rolling_weeks(table, scores, weeks=args.weeks, val_days=args.val_days,
+                                          test_days=args.test_days)
     if not args.no_register:
         result["registry"] = register_winners(table, scores, winners)
 

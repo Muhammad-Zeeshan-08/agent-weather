@@ -253,6 +253,35 @@ def test_models_are_trained_on_the_training_part_only(table):
     assert fitted["spy"].newest_training_hour == parts["train"][TIME_COL].max()
 
 
+def test_scores_per_city(table):
+    families = {"naive": NaiveModel, "shift": lambda: ShiftModel("shift", 0.0)}
+    _, fitted, parts = training.compare(table, families, 7, 5)
+    by_city = training.scores_by_city(parts["test"], fitted, {"aqi_us": "shift"}, table)["aqi_us"]
+    for city, s in by_city.items():
+        rows = parts["test"][parts["test"]["city"] == city]
+        error = rows["target_aqi_us_24h"] - rows["aqi_us"]
+        assert s["n"] == len(rows) and s["skill"] == pytest.approx(0)
+        assert s["rmse"] == pytest.approx(np.sqrt((error ** 2).mean()))
+    assert set(by_city) == {"karachi", "lahore"}
+
+
+def test_rolling_weeks_use_earlier_test_days_and_stop_when_history_ends(table):
+    starts = []
+
+    class Spy(ShiftModel):
+        def fit(self, train):
+            starts.append(train[TIME_COL].max())
+            return super().fit(train)
+    families = {"naive": NaiveModel, "spy": lambda: Spy("spy", 0.0)}
+    scores, _, _ = training.compare(table, families, 7, 5)
+    result = training.rolling_weeks(table, scores, families, weeks=3, val_days=7, test_days=5)
+    assert [starts[0] - s for s in starts] == [pd.Timedelta(days=d) for d in (0, 5, 10)]
+    aqi = result["aqi_us"]
+    assert aqi["winners"] == ["spy"] * 3 and aqi["skill"] == pytest.approx(0) and len(aqi["skills"]) == 3
+    many = training.rolling_weeks(table, scores, families, weeks=50, val_days=7, test_days=5)
+    assert 3 < len(many["aqi_us"]["skills"]) < 10        # 50 days of data end long before 50 periods
+
+
 def test_winner_is_chosen_on_validation_and_needs_a_score():
     nan = float("nan")
     scores = {"val": {"aqi_us": {"naive": {"rmse": 1.0}, "a": {"rmse": nan}, "b": {"rmse": 5.0}, "c": {"rmse": 9.0}}},
@@ -361,7 +390,7 @@ def test_newest_hopsworks_version_is_the_champion(monkeypatch, tmp_path):
 # ------------------------------------------------------------------ whole training job
 def test_training_job_from_table_to_registered_models(table, local_registry):
     families = {k: v for k, v in small_models().items() if k != "sarimax"}
-    scores, _, parts = training.compare(table, families, val_days=7, test_days=5)
+    scores, fitted, parts = training.compare(table, families, val_days=7, test_days=5)
     winners = training.pick_winners(scores)
     assert set(winners) == set(METRICS) and "naive" not in winners.values()
     decisions = training.register_winners(table, scores, winners, families)
@@ -372,5 +401,6 @@ def test_training_job_from_table_to_registered_models(table, local_registry):
             assert info["model"] == winners[metric]
             assert model.predict(table).iloc[-1].notna().all()
     meta = {"parts": {n: {"rows": len(p), "from": "a", "to": "b"} for n, p in parts.items()}}
-    text = training.comparison_markdown({"meta": meta, "winners": winners, **scores})
+    by_city = training.scores_by_city(parts["test"], fitted, winners, table)
+    text = training.comparison_markdown({"meta": meta, "winners": winners, "test_by_city": by_city, **scores})
     assert all(m in text for m in METRICS)
