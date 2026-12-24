@@ -13,8 +13,14 @@ The backend follows STORAGE_BACKEND: "hopsworks" = Hopsworks Model Registry, eve
 folder models/registry/ on this machine.
 
 How "better" is decided: by SKILL on validation (how much smaller the RMSE is than the naive RMSE on
-the same days). Raw RMSE would be unfair, because the validation days move forward with every daily
-run and a calm week gives a small RMSE to any model.
+the same days), and always on the SAME validation days. The days move forward with every run, so an old
+score cannot be compared with a new one: one lucky week would block all later models. The training job
+therefore passes the scores of all model types of this run (`same_run`):
+
+    other type than the current model   -> it must beat the current type on the same days
+    same type as the current model      -> it replaces it, because it is the same recipe with newer data
+
+In both cases the new model must beat the naive baseline.
 """
 from __future__ import annotations
 
@@ -88,12 +94,35 @@ def current_skill(metric: str) -> float | None:
     return float(json.loads((folder / INFO_FILE).read_text(encoding="utf-8"))["skill"])
 
 
-def save_if_better(metric: str, model, scores: dict, **details) -> dict:
+def current_info(metric: str) -> dict | None:
+    """The info file of the current champion, without loading the model itself."""
+    if _backend() == "hopsworks":
+        newest = _hopsworks_newest(metric)
+        folder = None if newest is None else Path(newest.download())
+    else:
+        folder = _local_newest(metric)
+    return None if folder is None else json.loads((folder / INFO_FILE).read_text(encoding="utf-8"))
+
+
+def save_if_better(metric: str, model, scores: dict, same_run: dict | None = None, **details) -> dict:
     """Register `model` for `metric` if its validation skill beats naive AND the current champion.
+
+    `same_run` = {model type: scores} of this training run for this metric, see the top of this file.
 
     `scores` needs "skill" (plus rmse, mae, r2 for information). Returns the decision for the report.
     """
-    new, current = float(scores["skill"]), current_skill(metric)
+    new, reason = float(scores["skill"]), "better than the current model"
+    champion = current_info(metric) if same_run is not None else None
+    if champion is None:
+        current = current_skill(metric)
+    elif champion["model"] == model.name:
+        current, reason = None, "same model type, trained on newer data"
+    elif champion["model"] in same_run:
+        current = float(same_run[champion["model"]]["skill"])
+    else:
+        current, reason = None, "the current model type could not be scored on these days"
+    if champion is None and current is None:
+        reason = "first model"
     decision = {"skill": new, "previous_skill": current, "registered": False}
     if not math.isfinite(new) or new <= 0:
         decision["reason"] = "not better than the naive baseline"
@@ -103,7 +132,7 @@ def save_if_better(metric: str, model, scores: dict, **details) -> dict:
         info = {"metric": metric, "model": model.name, **scores, **details}
         decision["version"] = _register(metric, model, info)
         decision["registered"] = True
-        decision["reason"] = "first model" if current is None else "better than the current model"
+        decision["reason"] = reason
     log.info("Registry %s: %s (new %.3f, current %s)", metric, decision["reason"], new, current)
     return decision
 

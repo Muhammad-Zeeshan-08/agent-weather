@@ -8,7 +8,7 @@ The TRAINING job (daily on GitHub Actions, or by hand):
   3. train SARIMAX, Ridge, RandomForest and LSTM on the training part, score them and the naive baseline
   4. per metric: the model with the smallest validation RMSE is the winner
   5. train the winners again on ALL labelled rows (so they also know the newest weeks) and register
-     them, but only if they beat the naive baseline and the model that is registered now
+     them, but only if they beat the naive baseline and the model type that is registered now
   6. write reports/model_metrics.json, reports/model_comparison.md and the SHAP plots
 
 Usage:
@@ -117,7 +117,7 @@ def pick_winners(scores: dict) -> dict[str, str]:
 def register_winners(table: pd.DataFrame, scores: dict, winners: dict, families=FAMILIES) -> dict:
     labelled = table[table["is_train_ready"]]
     final = {name: families[name]().fit(labelled) for name in sorted(set(winners.values()))}
-    return {metric: save_if_better(metric, final[name], scores["val"][metric][name],
+    return {metric: save_if_better(metric, final[name], scores["val"][metric][name], same_run=scores["val"][metric],
                                    trained_until=str(labelled[TIME_COL].max()),
                                    trained_rows=int(len(labelled)))
             for metric, name in winners.items()}

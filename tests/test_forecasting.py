@@ -252,6 +252,56 @@ def test_registry_on_hopsworks_uses_the_same_rule(monkeypatch):
     assert versions[-1].training_metrics == {"skill": 0.3}   # NaN is not sent
 
 
+class Named(NaiveModel):
+    def __init__(self, name):
+        self.name = name
+
+
+def test_a_lucky_old_score_does_not_block_later_models(local_registry):
+    save = lambda name, run: registry.save_if_better("precip_mm", Named(name), run[name], same_run=run)
+    assert save("lstm", {"lstm": {"skill": 0.71}, "ridge": {"skill": 0.60}})["reason"] == "first model"
+    # weeks later: every score is lower, but on these days ridge is better than the registered type
+    assert save("ridge", {"lstm": {"skill": 0.10}, "ridge": {"skill": 0.25}})["version"] == 2
+    # the same type again: newer training data, so it is refreshed
+    assert save("ridge", {"lstm": {"skill": 0.10}, "ridge": {"skill": 0.20}})["version"] == 3
+    # not better than the registered type on the same days
+    assert not save("lstm", {"lstm": {"skill": 0.15}, "ridge": {"skill": 0.20}})["registered"]
+    # never worse than naive, even for the same type
+    assert not save("ridge", {"lstm": {"skill": -0.2}, "ridge": {"skill": -0.1}})["registered"]
+    # the registered type could not be scored in this run
+    assert save("lstm", {"lstm": {"skill": 0.05}})["version"] == 4
+    assert registry.load_champion("precip_mm")[1]["model"] == "lstm"
+
+
+def test_training_job_can_replace_a_champion_with_a_lucky_old_score(table, local_registry):
+    registry.save_if_better("aqi_us", Named("old"), {"skill": 0.99})
+    families = {"naive": NaiveModel, "new": lambda: Named("new")}
+    scores = {"val": {"aqi_us": {"naive": {"skill": 0.0}, "old": {"skill": 0.1}, "new": {"skill": 0.2}}}}
+    decision = training.register_winners(table, scores, {"aqi_us": "new"}, families)["aqi_us"]
+    assert decision["registered"] and decision["previous_skill"] == 0.1
+
+
+def test_newest_hopsworks_version_is_the_champion(monkeypatch, tmp_path):
+    class Entry:
+        def __init__(self, version):
+            self.version, self.training_metrics = version, {"skill": version / 10}
+
+        def download(self):
+            registry._write_files(tmp_path / str(self.version), Named("ridge"), {"model": "ridge", "v": self.version})
+            return str(tmp_path / str(self.version))
+
+    class Registry:
+        def get_models(self, name):
+            return [Entry(2), Entry(3), Entry(1)] if name == "agentweather_aqi_us" else []
+
+    monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
+    monkeypatch.setattr(registry, "_model_registry", lambda: Registry())
+    model, info = registry.load_champion("aqi_us")
+    assert model.name == "ridge" and info["v"] == 3 and registry.current_info("aqi_us")["v"] == 3
+    assert registry.current_skill("aqi_us") == pytest.approx(0.3)
+    assert registry.load_champion("uv_index") is None and registry.current_info("uv_index") is None
+
+
 # ------------------------------------------------------------------ whole training job
 def test_training_job_from_table_to_registered_models(table, local_registry):
     families = {k: v for k, v in small_models().items() if k != "sarimax"}
