@@ -141,6 +141,40 @@ def test_hourly_run_without_enough_history_saves_no_feature_rows(local_store, mo
     assert hp.main() == 1                                    # the job must turn red, not stay green
 
 
+def exit_code(result, monkeypatch) -> int:
+    monkeypatch.setattr(hp, "run", lambda: result)
+    return hp.main()
+
+
+def test_job_is_red_when_only_old_feature_rows_are_saved(local_store, monkeypatch):
+    # 39 hours are missing: rows from before the hole are still saved, but there is nothing to forecast from
+    seed_raw_store(end=END - pd.Timedelta(hours=40))
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert result["feature_rows_saved"] > 0 and result["stale_cities"] == []
+    assert result["cities_without_fresh_forecast_row"] == ["karachi", "lahore"]
+    assert exit_code(result, monkeypatch) == 1
+
+
+def test_job_is_red_when_one_city_has_no_forecast_row(local_store, monkeypatch):
+    store.save_features(raw_history("karachi", end=END - pd.Timedelta(hours=1)), RAW_FG_NAME)
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert result["cities_without_fresh_forecast_row"] == ["lahore"]
+    assert exit_code(result, monkeypatch) == 1
+
+
+def test_job_is_red_when_a_city_has_only_old_raw_data(local_store, monkeypatch):
+    seed_raw_store(end=END - pd.Timedelta(hours=5))
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END, fail=("lahore",)))
+    assert result["stale_cities"] == ["lahore"]
+    # the raw check must work on its own too
+    assert exit_code({**result, "cities_without_fresh_forecast_row": []}, monkeypatch) == 1
+
+
+def test_job_is_green_when_every_city_has_a_fresh_forecast_row(local_store, monkeypatch):
+    seed_raw_store()
+    assert exit_code(hp.run(("karachi", "lahore"), fetch=fake_fetch(END)), monkeypatch) == 0
+
+
 def fake_history(end):
     """Stands in for fetch_history: complete hourly rows up to `end`."""
     def fetch(days, cities):

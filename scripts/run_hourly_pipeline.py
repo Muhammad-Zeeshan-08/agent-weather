@@ -11,8 +11,9 @@ The HOURLY job (run by GitHub Actions, or by hand):
   5. save every feature row that is complete (train_ready or forecast_ready) to the FEATURES group
 
 Re-running is safe: rows are keyed by (city, hour), so the same hour is updated, not duplicated.
-Exit code 1 if some city has no recent data, or if no feature row could be saved: a green run must
-mean that the features really were updated. Whatever was fetched is still saved.
+Exit code 1 if some city has no recent data or no fresh forecast row. Counting saved rows is not enough:
+after a hole, old rows are still saved for days while the newest hour is missing. A green run must mean
+that every city can be forecast now. Whatever was fetched is still saved.
 
 Needs at least ~96 hours of raw history in the store first:
     python -m src.ingestion.historical_backfill --days 30 --save-store
@@ -36,7 +37,7 @@ from src.utils.config import TIME_COL
 log = logging.getLogger(__name__)
 
 LOOKBACK_HOURS = 96   # 24 (lag) + 24 (rolling) + 24 (target) + margin
-MAX_AGE_HOURS = 2     # a city whose newest row is older than this counts as failed
+MAX_AGE_HOURS = 2     # a city whose newest raw row or forecast row is older than this counts as failed
 
 
 def missing_hours(history: pd.DataFrame, cities, end: pd.Timestamp, lookback_hours: int) -> pd.DataFrame:
@@ -111,12 +112,13 @@ def run(cities=ACTIVE_CITIES, now: pd.Timestamp | None = None,
         log.warning("No complete feature rows yet. Backfill more history first.")
 
     latest = ready[ready["is_forecast_ready"]].sort_values(TIME_COL).groupby("city").tail(1)
+    fresh = set(latest.loc[latest[TIME_COL] >= newest - pd.Timedelta(hours=MAX_AGE_HOURS), "city"])
     return {
         "raw_backend": raw_backend, "feature_backend": feature_backend,
         "raw_rows_saved": int(len(to_save)), "hours_missing": int(len(gaps)),
         "hours_refilled": int(len(refilled)), "feature_rows_saved": int(len(ready)),
         "cities_ok": sorted(raw_rows["city"].unique().tolist()), "failures": failures,
-        "stale_cities": stale,
+        "stale_cities": stale, "cities_without_fresh_forecast_row": [c for c in keep if c not in fresh],
         "latest_forecast_hour": {r.city: str(getattr(r, TIME_COL)) for r in latest.itertuples()},
     }
 
@@ -126,9 +128,10 @@ def main() -> int:
     result = run()
     for key, value in result.items():
         print(f"{key}: {value}")
-    if result["feature_rows_saved"] == 0:
-        log.error("No feature rows saved: too many hours are missing and they could not be refilled")
-    return 1 if result["stale_cities"] or result["feature_rows_saved"] == 0 else 0
+    if result["cities_without_fresh_forecast_row"]:
+        log.error("No fresh forecast row for %s: too many hours are missing and they could not be refilled",
+                  result["cities_without_fresh_forecast_row"])
+    return 1 if result["stale_cities"] or result["cities_without_fresh_forecast_row"] else 0
 
 
 if __name__ == "__main__":
