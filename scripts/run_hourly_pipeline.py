@@ -37,28 +37,40 @@ from src.utils.config import TIME_COL
 log = logging.getLogger(__name__)
 
 LOOKBACK_HOURS = 96   # 24 (lag) + 24 (rolling) + 24 (target) + margin
+KEYS = ["city", TIME_COL]
 MAX_AGE_HOURS = 2     # a city whose newest raw row or forecast row is older than this counts as failed
 
 
 def missing_hours(history: pd.DataFrame, cities, end: pd.Timestamp, lookback_hours: int) -> pd.DataFrame:
-    """The (city, hour) pairs that should exist in the lookback window but do not."""
+    """The (city, hour) pairs that should exist in the lookback window but do not.
+    A stored row with empty columns counts as missing too, so that it is fetched again."""
     hours = pd.date_range(end=end, periods=lookback_hours, freq="h")
-    expected = pd.MultiIndex.from_product([cities, hours], names=["city", TIME_COL])
-    have = pd.MultiIndex.from_frame(history[["city", TIME_COL]])
+    expected = pd.MultiIndex.from_product([cities, hours], names=KEYS)
+    have = pd.MultiIndex.from_frame(history.dropna(subset=RAW_COLUMNS)[KEYS])
     return expected.difference(have).to_frame(index=False)
 
 
 def refill(gaps: pd.DataFrame, lookback_hours: int) -> pd.DataFrame:
     """Fetch the missing hours from the history APIs. A failure here is only a warning,
-    because the next run will try again."""
+    because the next run will try again.
+
+    OpenWeather history is optional here: its columns have no lag features, so the Open-Meteo part alone
+    is enough to forecast from the current hour. The empty columns are refilled by a later run."""
     try:
-        fetched, failed = fetch_history(days=lookback_hours // 24 + 1, cities=sorted(gaps["city"].unique()))
+        fetched, failed = fetch_history(days=lookback_hours // 24 + 1, cities=sorted(gaps["city"].unique()),
+                                        optional=("OpenWeather air history",))
     except Exception as exc:
         log.warning("Could not refill missing hours: %s", exc)
         return pd.DataFrame(columns=RAW_COLUMNS)
     if failed:
         log.warning("Refill failed for some cities: %s", failed)
-    return gaps.merge(to_raw_schema(fetched), on=["city", TIME_COL], how="inner")[RAW_COLUMNS]
+    return gaps.merge(to_raw_schema(fetched), on=KEYS, how="inner")[RAW_COLUMNS]
+
+
+def keep_known_values(refilled: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
+    """A refilled row must never replace a stored value with an empty one."""
+    new, old = refilled.set_index(KEYS), history.set_index(KEYS)
+    return new.combine_first(old.loc[old.index.intersection(new.index)]).reset_index()[RAW_COLUMNS]
 
 
 def run(cities=ACTIVE_CITIES, now: pd.Timestamp | None = None,
@@ -88,6 +100,8 @@ def run(cities=ACTIVE_CITIES, now: pd.Timestamp | None = None,
 
     gaps = missing_hours(history, keep, newest, lookback_hours)
     refilled = refill(gaps, lookback_hours) if not gaps.empty else pd.DataFrame(columns=RAW_COLUMNS)
+    if not refilled.empty:
+        refilled = keep_known_values(refilled, history)
     log.info("Missing hours in the last %d h: %d, refilled: %d", lookback_hours, len(gaps), len(refilled))
 
     # 3. one insert only: two inserts in a row would start two Hopsworks jobs on the same group

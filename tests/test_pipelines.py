@@ -6,6 +6,7 @@ import pytest
 import scripts.run_feature_pipeline as fp
 import scripts.run_hourly_pipeline as hp
 import src.storage.store as store
+from src.preprocessing.cleaning import OPENWEATHER_AIR
 from src.storage.schemas import FEATURES_FG_NAME, RAW_COLUMNS, RAW_FG_NAME, to_raw_schema
 from src.utils.config import TIME_COL
 
@@ -177,7 +178,7 @@ def test_job_is_green_when_every_city_has_a_fresh_forecast_row(local_store, monk
 
 def fake_history(end):
     """Stands in for fetch_history: complete hourly rows up to `end`."""
-    def fetch(days, cities):
+    def fetch(days, cities, **options):
         return pd.concat([raw_history(c, days * 24, end) for c in cities], ignore_index=True), {}
     return fetch
 
@@ -194,6 +195,41 @@ def test_hourly_run_refills_hours_that_the_scheduler_missed(local_store, monkeyp
     assert fixed["hours_refilled"] == 14
     assert fixed["latest_forecast_hour"] == {"karachi": str(END), "lahore": str(END)}
     assert hp.run(("karachi", "lahore"), fetch=fake_fetch(END))["hours_missing"] == 0   # stays fixed
+
+
+def test_refill_works_without_openweather_history(local_store, monkeypatch):
+    """The real case of 24 December: Open-Meteo answered, OpenWeather history timed out."""
+    seed_raw_store(end=END - pd.Timedelta(hours=60))
+    asked = {}
+
+    def open_meteo_only(days, cities, optional=()):
+        asked["optional"] = optional
+        rows, _ = fake_history(END - pd.Timedelta(hours=1))(days, cities)
+        rows[OPENWEATHER_AIR] = np.nan
+        return rows, {}
+    monkeypatch.setattr(hp, "fetch_history", open_meteo_only)
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert asked["optional"] == ("OpenWeather air history",)
+    assert result["latest_forecast_hour"] == {"karachi": str(END), "lahore": str(END)}
+
+
+def test_rows_with_empty_columns_are_refilled_later(local_store, monkeypatch):
+    for c in ("karachi", "lahore"):
+        rows = raw_history(c, end=END - pd.Timedelta(hours=1))
+        rows.loc[rows[TIME_COL] > END - pd.Timedelta(hours=20), OPENWEATHER_AIR] = np.nan
+        store.save_features(rows, RAW_FG_NAME)
+    monkeypatch.setattr(hp, "fetch_history", fake_history(END - pd.Timedelta(hours=1)))
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert result["hours_missing"] == result["hours_refilled"] == 2 * 19
+    assert store.load_features(RAW_FG_NAME).notna().all(axis=None)
+
+
+def test_refill_never_erases_a_stored_value():
+    old, new = raw_history("karachi", hours=2), raw_history("karachi", hours=2)
+    old["temp_om"], new["pm25_ow"] = np.nan, np.nan
+    merged = hp.keep_known_values(new, old)
+    assert merged["temp_om"].tolist() == new["temp_om"].tolist()
+    assert merged["pm25_ow"].tolist() == old["pm25_ow"].tolist()
 
 
 def test_hourly_run_survives_a_total_snapshot_failure(local_store, monkeypatch):

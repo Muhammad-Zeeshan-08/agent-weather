@@ -9,6 +9,7 @@ Multi-city historical backfill (1..92 days) merging:
 
 All three sources are mandatory for a city. If one fails, THAT city is reported as failed and
 skipped (a half-filled history would silently hurt training), but other cities still continue.
+The hourly job may mark a source as `optional`: then its columns stay empty and are fetched again later.
 
 Run:  python -m src.ingestion.historical_backfill --days 7
 """
@@ -39,7 +40,8 @@ def _ensure_city(df: pd.DataFrame, city_key: str) -> pd.DataFrame:
     return out
 
 
-def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timestamp,
+                        optional: tuple[str, ...] = ()) -> pd.DataFrame:
     sources = [
         ("Open-Meteo weather", lambda: fetch_openmeteo_weather(past_days=days, city=key)),
         ("Open-Meteo air", lambda: fetch_openmeteo_air(past_days=days, city=key)),
@@ -57,8 +59,9 @@ def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timest
             frames.append(frame)
             log.info("[%s] %s succeeded (%d rows within requested window)", key, name, len(frame))
         except Exception as exc:
-            failures.append(f"{name}: {type(exc).__name__}: {exc}")
             log.error("[%s] %s failed: %s", key, name, exc)
+            if name not in optional:
+                failures.append(f"{name}: {type(exc).__name__}: {exc}")
 
     if failures:
         raise RuntimeError(f"Historical backfill failed for {key}: " + " | ".join(failures))
@@ -69,7 +72,7 @@ def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timest
     return merged
 
 
-def fetch_history(days: int = 7, cities=ACTIVE_CITIES):
+def fetch_history(days: int = 7, cities=ACTIVE_CITIES, optional: tuple[str, ...] = ()):
     """Returns (DataFrame, {city: error message}). Raises only if NO city succeeded."""
     if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 92:
         raise ValueError(
@@ -84,7 +87,7 @@ def fetch_history(days: int = 7, cities=ACTIVE_CITIES):
     for city_key in cities:
         key = get_city(city_key).key
         try:
-            all_cities.append(_fetch_city_history(key, days, start, end))
+            all_cities.append(_fetch_city_history(key, days, start, end, optional))
         except Exception as exc:
             failures[key] = str(exc)
             log.error("City %s skipped: %s", key, exc)
