@@ -47,4 +47,40 @@ Skill = how much smaller the RMSE is than the naive RMSE (0.10 = 10 % better, ne
 | wind_dir_deg | 74.157 / 57.333 / - | 70.182 / 55.218 / - | 71.032 / 53.418 / - | 74.160 / 57.159 / - | 66.752 / 49.378 / - |
 | aqi_us | 25.081 / 20.914 / 0.64 | 25.094 / 20.927 / 0.64 | 23.099 / 18.738 / 0.70 | 28.164 / 23.196 / 0.55 | 20.597 / 17.229 / 0.76 |
 
+## Test: the winner in each city
+
+| Metric | Winner | City | RMSE | Skill | R2 |
+|---|---|---|---|---|---|
+| temperature_c | random_forest | karachi | 1.705 | -0.02 | 0.77 |
+| temperature_c | random_forest | lahore | 1.722 | +0.00 | 0.64 |
+| humidity_pct | random_forest | karachi | 18.156 | -0.01 | -0.03 |
+| humidity_pct | random_forest | lahore | 10.692 | +0.02 | 0.14 |
+| precip_mm | lstm | karachi | 0.011 | +0.60 | -0.04 |
+| precip_mm | lstm | lahore | 0.131 | +0.45 | -0.05 |
+| rain_probability | ridge | karachi | 0.109 | +0.47 | -0.01 |
+| rain_probability | ridge | lahore | 0.277 | +0.31 | -0.01 |
+| uv_index | ridge | karachi | 0.199 | +0.00 | 0.99 |
+| uv_index | ridge | lahore | 0.372 | +0.03 | 0.91 |
+| wind_speed_ms | lstm | karachi | 0.923 | +0.12 | -0.31 |
+| wind_speed_ms | lstm | lahore | 0.717 | -0.04 | -0.73 |
+| wind_dir_deg | lstm | karachi | 68.450 | +0.07 | - |
+| wind_dir_deg | lstm | lahore | 65.009 | +0.13 | - |
+| aqi_us | lstm | karachi | 18.303 | +0.23 | -0.17 |
+| aqi_us | lstm | lahore | 22.660 | +0.14 | 0.12 |
+
+## Is it stable? 4 test weeks
+
+The whole comparison repeated with every date moved back by one test week at a time. Each week has its own winner, chosen on its own validation days. A week without rain has no skill (-).
+
+| Metric | RMSE | Naive RMSE | Skill over all weeks | Skill per week, newest first |
+|---|---|---|---|---|
+| temperature_c | 1.305 | 1.315 | +0.01 | -0.01 random_forest, -0.02 ridge, +0.11 ridge, +0.09 ridge |
+| humidity_pct | 12.933 | 13.296 | +0.03 | -0.00 random_forest, +0.03 random_forest, +0.03 ridge, +0.07 ridge |
+| precip_mm | 0.101 | 0.132 | +0.23 | +0.46 lstm, +0.09 random_forest, - lstm, - lstm |
+| rain_probability | 0.182 | 0.234 | +0.22 | +0.34 ridge, +0.13 lstm, - random_forest, - random_forest |
+| uv_index | 0.240 | 0.243 | +0.01 | +0.02 ridge, +0.01 ridge, +0.03 ridge, +0.01 ridge |
+| wind_speed_ms | 0.715 | 0.777 | +0.08 | +0.07 lstm, +0.11 sarimax, -0.02 sarimax, +0.15 sarimax |
+| wind_dir_deg | 67.508 | 70.372 | +0.04 | +0.10 lstm, +0.04 lstm, -0.02 lstm, +0.03 random_forest |
+| aqi_us | 29.652 | 30.602 | +0.03 | +0.18 lstm, +0.10 random_forest, -0.50 lstm, +0.05 ridge |
+
 `wind_dir_deg` errors are degrees along the shorter way round. For `rain_probability` RMSE is the square root of the Brier score, and R2 near 0 means "no better than always saying the average rain chance".
