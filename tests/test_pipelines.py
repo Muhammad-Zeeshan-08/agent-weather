@@ -133,10 +133,12 @@ def test_hourly_run_reports_a_failed_city_and_still_saves_the_rest(local_store):
     assert "karachi" in result["latest_forecast_hour"]
 
 
-def test_hourly_run_without_enough_history_saves_no_feature_rows(local_store):
+def test_hourly_run_without_enough_history_saves_no_feature_rows(local_store, monkeypatch):
     result = hp.run(("karachi",), fetch=fake_fetch(END))     # store is empty: only 1 raw row exists
     assert result["feature_rows_saved"] == 0 and result["feature_backend"] is None
     assert result["raw_rows_saved"] == 1
+    monkeypatch.setattr(hp, "run", lambda: result)
+    assert hp.main() == 1                                    # the job must turn red, not stay green
 
 
 def fake_history(end):

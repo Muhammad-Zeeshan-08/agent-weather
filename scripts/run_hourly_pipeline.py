@@ -11,7 +11,8 @@ The HOURLY job (run by GitHub Actions, or by hand):
   5. save every feature row that is complete (train_ready or forecast_ready) to the FEATURES group
 
 Re-running is safe: rows are keyed by (city, hour), so the same hour is updated, not duplicated.
-Exit code 1 if some city has no recent data at all (the cities that worked are still saved).
+Exit code 1 if some city has no recent data, or if no feature row could be saved: a green run must
+mean that the features really were updated. Whatever was fetched is still saved.
 
 Needs at least ~96 hours of raw history in the store first:
     python -m src.ingestion.historical_backfill --days 30 --save-store
@@ -125,7 +126,9 @@ def main() -> int:
     result = run()
     for key, value in result.items():
         print(f"{key}: {value}")
-    return 1 if result["stale_cities"] else 0
+    if result["feature_rows_saved"] == 0:
+        log.error("No feature rows saved: too many hours are missing and they could not be refilled")
+    return 1 if result["stale_cities"] or result["feature_rows_saved"] == 0 else 0
 
 
 if __name__ == "__main__":
