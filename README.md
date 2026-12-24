@@ -51,8 +51,9 @@ including the choice of the winner, with all dates moved back by 1, 2 and 3 week
 - R2 over both cities looks too good for AQI (0.76), because Lahore always has more smog. Inside each city it is -0.17
   (Karachi) and 0.12 (Lahore). `reports/model_comparison.md` lists every winner per city.
 - All models are scored on the same rows. A model that cannot predict at least 80 % of them is left out.
-- A model is registered only if it beats the naive baseline and the current model type on the same validation days. If the
-  type stays the same, the version trained on newer data replaces the old one.
+- A new model replaces the registered one only if its validation RMSE is smaller on the same validation rows (and it beats
+  the naive baseline). An equal or worse score, or only newer training data, changes nothing. To make this fair, each version
+  also stores a copy that was trained without the validation days, and every training run scores that copy again.
 - SHAP explains the model that won each metric (`reports/shap`). For the LSTM the values are an estimate.
 
 ## Known limitations and decisions
