@@ -7,8 +7,9 @@ The TRAINING job (daily on GitHub Actions, or by hand):
   2. split by time: train | gap | validation | gap | test
   3. train SARIMAX, Ridge, RandomForest and LSTM on the training part, score them and the naive baseline
   4. per metric: the model with the smallest validation RMSE is the winner
-  5. train the winners again on ALL labelled rows (so they also know the newest weeks) and register
-     them, but only if they beat the naive baseline and the model type that is registered now
+  5. score the registered model on the same validation rows. The winner replaces it only if its RMSE is
+     smaller there (and it beats the naive baseline); equal or worse, or just newer data, is not enough.
+     An accepted winner is trained again on ALL labelled rows, so it also knows the newest weeks
   6. repeat the comparison on earlier weeks, to see if the result is stable (only for the report)
   7. write reports/model_metrics.json, reports/model_comparison.md and the SHAP plots of the winners
 
@@ -30,9 +31,9 @@ from src.forecasting.baseline import NaiveModel
 from src.forecasting.classical_ml import ClassicalModel
 from src.forecasting.deep_learning import LstmModel
 from src.forecasting.evaluation import METRICS, score_predictions, skill, time_split
-from src.forecasting.registry import save_if_better
+from src.forecasting.registry import load_evaluation_copy, save_if_better
 from src.forecasting.statistical import SarimaxModel
-from src.preprocessing.feature_engineering import FEATURE_PATH
+from src.preprocessing.feature_engineering import FEATURE_PATH, HORIZON
 from src.storage.schemas import FEATURES_FG_NAME
 from src.storage.store import _backend, load_features
 from src.utils.cities import ACTIVE_CITIES
@@ -156,10 +157,35 @@ def rolling_weeks(table: pd.DataFrame, scores: dict, families=FAMILIES, weeks: i
     return result
 
 
-def register_winners(table: pd.DataFrame, scores: dict, winners: dict, families=FAMILIES) -> dict:
+def compare_with_champion(metric: str, new_model, table: pd.DataFrame, val: pd.DataFrame) -> dict | None:
+    """Score the registered model and the new one on the same validation rows. None = nothing to compare with.
+
+    Both are copies that were trained without these days, see registry.py.
+    """
+    current = load_evaluation_copy(metric)
+    if current is None:
+        return None
+    model, info = current
+    if pd.Timestamp(info["evaluation_until"]) + pd.Timedelta(hours=HORIZON) >= val[TIME_COL].min():
+        return {"problem": "the current model was trained on some of these validation days"}
+    predictions = [m.predict(table).loc[val.index] for m in (new_model, model)]
+    usable = pd.concat([p[METRICS[metric]].notna().all(axis=1) for p in predictions], axis=1).all(axis=1)
+    if usable.mean() < MIN_COVERAGE:
+        return {"problem": f"both models can predict only {usable.mean():.0%} of the validation rows"}
+    rows = val[usable]
+    new, old = (score_predictions(rows, p)[metric]["rmse"] for p in predictions)
+    return {"new_rmse": new, "current_rmse": old, "rows": int(len(rows)), "current_model": info["model"]}
+
+
+def register_winners(table: pd.DataFrame, scores: dict, winners: dict, fitted: dict, parts: dict,
+                     families=FAMILIES) -> dict:
+    """Offer every winner to the registry. A winner that is accepted makes its forecasts with a copy that is
+    trained again on all labelled rows. `fitted` holds the copies that were scored."""
     labelled = table[table["is_train_ready"]]
     final = {name: families[name]().fit(labelled) for name in sorted(set(winners.values()))}
-    return {metric: save_if_better(metric, final[name], scores["val"][metric][name], same_run=scores["val"][metric],
+    return {metric: save_if_better(metric, final[name], fitted[name], scores["val"][metric][name],
+                                   comparison=compare_with_champion(metric, fitted[name], table, parts["val"]),
+                                   evaluation_until=str(parts["train"][TIME_COL].max()),
                                    trained_until=str(labelled[TIME_COL].max()),
                                    trained_rows=int(len(labelled)))
             for metric, name in winners.items()}
@@ -235,7 +261,7 @@ def main() -> None:
         result["rolling"] = rolling_weeks(table, scores, weeks=args.weeks, val_days=args.val_days,
                                           test_days=args.test_days)
     if not args.no_register:
-        result["registry"] = register_winners(table, scores, winners)
+        result["registry"] = register_winners(table, scores, winners, fitted, parts)
 
     REPORTS.mkdir(exist_ok=True)
     clean = json.loads(json.dumps(result), parse_constant=lambda _: None)  # NaN is not valid JSON

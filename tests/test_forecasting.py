@@ -298,16 +298,44 @@ def local_registry(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "LOCAL_REGISTRY", tmp_path)
 
 
+def versus(new, current):
+    """Both models on the same validation rows, as the training job passes it."""
+    return {"new_rmse": new, "current_rmse": current, "rows": 100}
+
+
 def test_registry_only_accepts_better_models(local_registry):
-    save = lambda s: registry.save_if_better("aqi_us", NaiveModel(), {"skill": s, "rmse": 1.0})
-    assert registry.load_champion("aqi_us") is None
+    def save(skill, comparison=None):
+        return registry.save_if_better("aqi_us", NaiveModel(), NaiveModel(), {"skill": skill, "rmse": 1.0}, comparison)
+
+    assert registry.load_champion("aqi_us") is None and registry.load_evaluation_copy("aqi_us") is None
     assert not save(-0.1)["registered"]                      # worse than naive
     assert not save(float("nan"))["registered"]
     assert save(0.10)["version"] == 1
-    assert not save(0.05)["registered"]                      # worse than the current one
-    assert save(0.20)["version"] == 2
+    assert not save(0.05, versus(9.5, 9.0))["registered"]    # worse than the current one
+    assert not save(-0.1, versus(8.0, 9.0))["registered"]    # better than the current one, worse than naive
+    assert save(0.20, versus(8.0, 9.0))["version"] == 2
     model, info = registry.load_champion("aqi_us")
     assert model.name == "naive" and info["skill"] == 0.20
+
+
+@pytest.mark.parametrize("family", ["ridge", "lstm"])        # the same family and another one: same rule
+@pytest.mark.parametrize("new_rmse, replaced", [(9.99, True), (10.0, False), (10.0 - 1e-9, False), (10.01, False)],
+                         ids=["better", "equal", "equal-after-rounding", "worse"])
+def test_only_a_better_score_replaces_the_champion(local_registry, family, new_rmse, replaced):
+    def save(name, comparison, until):
+        return registry.save_if_better("aqi_us", Named(name), Named(name), {"skill": 0.2}, comparison, trained_until=until)
+
+    save("ridge", None, "2026-12-01")
+    decision = save(family, versus(new_rmse, 10.0), "2026-12-20")       # always trained on newer data
+    assert decision["registered"] == replaced
+    assert registry.load_champion("aqi_us")[1]["trained_until"] == ("2026-12-20" if replaced else "2026-12-01")
+
+
+@pytest.mark.parametrize("comparison", [None, {"problem": "x"}, versus(float("nan"), 1.0), versus(1.0, float("nan"))])
+def test_without_a_fair_comparison_the_champion_stays(local_registry, comparison):
+    registry.save_if_better("aqi_us", Named("old"), Named("old"), {"skill": 0.1})
+    decision = registry.save_if_better("aqi_us", Named("new"), Named("new"), {"skill": 0.9}, comparison)
+    assert not decision["registered"] and "no fair comparison" in decision["reason"]
 
 
 def test_registry_on_hopsworks_uses_the_same_rule(monkeypatch):
@@ -319,7 +347,7 @@ def test_registry_on_hopsworks_uses_the_same_rule(monkeypatch):
             self.name, self.training_metrics, self.version = name, metrics, None
 
         def save(self, folder):
-            assert {p.name for p in Path(folder).iterdir()} == {"model.joblib", "info.json"}
+            assert {p.name for p in Path(folder).iterdir()} == {"model.joblib", "evaluation.joblib", "info.json"}
             self.version = len(versions) + 1
             versions.append(self)
 
@@ -332,8 +360,11 @@ def test_registry_on_hopsworks_uses_the_same_rule(monkeypatch):
 
     monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
     monkeypatch.setattr(registry, "_model_registry", lambda: Registry())
-    save = lambda s: registry.save_if_better("uv_index", NaiveModel(), {"skill": s, "r2": float("nan")})
-    assert save(0.1)["version"] == 1 and not save(0.1)["registered"] and save(0.3)["version"] == 2
+    save = lambda s, comparison=None: registry.save_if_better(
+        "uv_index", NaiveModel(), NaiveModel(), {"skill": s, "r2": float("nan")}, comparison)
+    assert save(0.1)["version"] == 1
+    assert not save(0.1, versus(1.0, 1.0))["registered"] and not save(0.3, versus(1.1, 1.0))["registered"]
+    assert save(0.3, versus(0.9, 1.0))["version"] == 2
     assert versions[-1].training_metrics == {"skill": 0.3}   # NaN is not sent
 
 
@@ -342,28 +373,87 @@ class Named(NaiveModel):
         self.name = name
 
 
-def test_a_lucky_old_score_does_not_block_later_models(local_registry):
-    save = lambda name, run: registry.save_if_better("precip_mm", Named(name), run[name], same_run=run)
-    assert save("lstm", {"lstm": {"skill": 0.71}, "ridge": {"skill": 0.60}})["reason"] == "first model"
-    # weeks later: every score is lower, but on these days ridge is better than the registered type
-    assert save("ridge", {"lstm": {"skill": 0.10}, "ridge": {"skill": 0.25}})["version"] == 2
-    # the same type again: newer training data, so it is refreshed
-    assert save("ridge", {"lstm": {"skill": 0.10}, "ridge": {"skill": 0.20}})["version"] == 3
-    # not better than the registered type on the same days
-    assert not save("lstm", {"lstm": {"skill": 0.15}, "ridge": {"skill": 0.20}})["registered"]
-    # never worse than naive, even for the same type
-    assert not save("ridge", {"lstm": {"skill": -0.2}, "ridge": {"skill": -0.1}})["registered"]
-    # the registered type could not be scored in this run
-    assert save("lstm", {"lstm": {"skill": 0.05}})["version"] == 4
-    assert registry.load_champion("precip_mm")[1]["model"] == "lstm"
+class Off(NaiveModel):
+    """Every forecast is wrong by `error`; the first `missing` rows of the table get no forecast."""
+
+    def __init__(self, name, error, missing=0):
+        self.name, self.error, self.missing = name, error, missing
+
+    def predict(self, features):
+        out = features[MODEL_TARGETS] + self.error
+        out.iloc[:self.missing] = np.nan
+        return out
 
 
-def test_training_job_can_replace_a_champion_with_a_lucky_old_score(table, local_registry):
-    registry.save_if_better("aqi_us", Named("old"), {"skill": 0.99})
-    families = {"naive": NaiveModel, "new": lambda: Named("new")}
-    scores = {"val": {"aqi_us": {"naive": {"skill": 0.0}, "old": {"skill": 0.1}, "new": {"skill": 0.2}}}}
-    decision = training.register_winners(table, scores, {"aqi_us": "new"}, families)["aqi_us"]
-    assert decision["registered"] and decision["previous_skill"] == 0.1
+@pytest.fixture
+def offer(table, local_registry):
+    """Offer a model for aqi_us to the registry, with the real split and the real training-job code."""
+    parts = time_split(table, 7, 5)
+
+    def run(model, split=parts):
+        scores = {"val": {"aqi_us": {model.name: {"skill": 0.05}}}}
+        return training.register_winners(table, scores, {"aqi_us": model.name}, {model.name: model}, split,
+                                         {model.name: lambda: model})["aqi_us"]
+    run.parts = parts
+    return run
+
+
+@pytest.mark.parametrize("name", ["ridge", "lstm"])
+@pytest.mark.parametrize("error, replaced", [(4.0, True), (5.0, False), (6.0, False)], ids=["better", "equal", "worse"])
+def test_training_job_compares_on_the_same_rows(offer, name, error, replaced):
+    offer(Off("ridge", 5.0))
+    decision = offer(Off(name, error))
+    assert decision["registered"] == replaced
+    assert (decision["new_rmse"], decision["current_rmse"]) == pytest.approx((error, 5.0))
+    assert decision["rows"] == len(offer.parts["val"])
+
+
+def test_a_lucky_old_score_does_not_block_later_models(offer):
+    """The stored skill is far better than anything later, but on today's rows the new model is better."""
+    lucky = Off("lstm", 5.0)
+    registry.save_if_better("aqi_us", lucky, lucky, {"skill": 0.99}, evaluation_until=str(offer.parts["train"][TIME_COL].max()))
+    assert offer(Off("ridge", 4.0))["registered"]
+    assert registry.load_champion("aqi_us")[1]["model"] == "ridge"
+
+
+def test_rows_that_only_one_model_can_predict_are_left_out(offer, table):
+    val = offer.parts["val"]
+    first_val_row = table.index.get_loc(val.index[0])
+    offer(Off("ridge", 5.0, missing=first_val_row + 10))
+    decision = offer(Off("lstm", 4.0))
+    assert decision["registered"] and decision["rows"] == len(val) - 10
+    offer(Off("rf", 3.0, missing=first_val_row + len(val) // 2))           # too few shared rows
+    assert registry.load_champion("aqi_us")[1]["model"] == "lstm"
+
+
+def test_champion_that_saw_the_validation_days_is_not_replaced(offer, table):
+    offer(Off("ridge", 5.0))
+    earlier = time_split(table, 14, 5)                                     # validation starts a week earlier
+    decision = offer(Off("lstm", 4.0), earlier)
+    assert not decision["registered"] and "trained on some of these" in decision["problem"]
+
+
+def test_evaluation_copy_is_the_scored_model_and_the_deployed_one_knows_all_rows(table, local_registry):
+    families = {"ridge": lambda: ClassicalModel("ridge")}
+    parts = time_split(table, 7, 5)
+    scored = families["ridge"]().fit(parts["train"])
+    training.register_winners(table, {"val": {"aqi_us": {"ridge": {"skill": 0.1}}}}, {"aqi_us": "ridge"},
+                              {"ridge": scored}, parts, families)
+    rows = parts["val"]
+    copy, info = registry.load_evaluation_copy("aqi_us")
+    pd.testing.assert_frame_equal(copy.predict(rows), scored.predict(rows))
+    deployed, _ = registry.load_champion("aqi_us")
+    full = families["ridge"]().fit(table[table["is_train_ready"]])
+    pd.testing.assert_frame_equal(deployed.predict(rows), full.predict(rows))
+    assert not np.allclose(deployed.predict(rows), copy.predict(rows))
+    assert info["evaluation_until"] < info["trained_until"]
+
+
+def test_old_version_without_evaluation_copy_stays(offer, local_registry, tmp_path):
+    offer(Off("ridge", 5.0))
+    next(tmp_path.rglob("evaluation.joblib")).unlink()
+    assert not offer(Off("lstm", 4.0))["registered"]
+    assert registry.load_champion("aqi_us")[1]["model"] == "ridge"
 
 
 def test_newest_hopsworks_version_is_the_champion(monkeypatch, tmp_path):
@@ -372,7 +462,7 @@ def test_newest_hopsworks_version_is_the_champion(monkeypatch, tmp_path):
             self.version, self.training_metrics = version, {"skill": version / 10}
 
         def download(self):
-            registry._write_files(tmp_path / str(self.version), Named("ridge"), {"model": "ridge", "v": self.version})
+            registry._write_files(tmp_path / str(self.version), Named("ridge"), Named("copy"), {"model": "ridge", "v": self.version})
             return str(tmp_path / str(self.version))
 
     class Registry:
@@ -382,9 +472,9 @@ def test_newest_hopsworks_version_is_the_champion(monkeypatch, tmp_path):
     monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
     monkeypatch.setattr(registry, "_model_registry", lambda: Registry())
     model, info = registry.load_champion("aqi_us")
-    assert model.name == "ridge" and info["v"] == 3 and registry.current_info("aqi_us")["v"] == 3
-    assert registry.current_skill("aqi_us") == pytest.approx(0.3)
-    assert registry.load_champion("uv_index") is None and registry.current_info("uv_index") is None
+    assert model.name == "ridge" and info["v"] == 3
+    assert registry.load_evaluation_copy("aqi_us")[0].name == "copy"
+    assert registry.load_champion("uv_index") is None and registry.load_evaluation_copy("uv_index") is None
 
 
 # ------------------------------------------------------------------ whole training job
@@ -393,13 +483,16 @@ def test_training_job_from_table_to_registered_models(table, local_registry):
     scores, fitted, parts = training.compare(table, families, val_days=7, test_days=5)
     winners = training.pick_winners(scores)
     assert set(winners) == set(METRICS) and "naive" not in winners.values()
-    decisions = training.register_winners(table, scores, winners, families)
+    decisions = training.register_winners(table, scores, winners, fitted, parts, families)
     for metric, d in decisions.items():
         assert d["registered"] == (scores["val"][metric][winners[metric]]["skill"] > 0)
         if d["registered"]:
             model, info = registry.load_champion(metric)
             assert info["model"] == winners[metric]
             assert model.predict(table).iloc[-1].notna().all()
+    # the same data again: every score is equal, so nothing is replaced
+    again = training.register_winners(table, scores, winners, fitted, parts, families)
+    assert not any(d["registered"] for d in again.values())
     meta = {"parts": {n: {"rows": len(p), "from": "a", "to": "b"} for n, p in parts.items()}}
     by_city = training.scores_by_city(parts["test"], fitted, winners, table)
     text = training.comparison_markdown({"meta": meta, "winners": winners, "test_by_city": by_city, **scores})
