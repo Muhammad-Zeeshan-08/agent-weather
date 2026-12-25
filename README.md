@@ -10,7 +10,7 @@ Built during the 10Pearls SHINE Internship, Cohort 10. Work in progress.
 | Ingestion: Open-Meteo, OpenWeather, optional AQICN, multi-city, current + history | Done, tested offline, live snapshot and 90-day backfill ready |
 | Cleaning, fusion, imputation | Done: `reports/imputation_strategy.md` |
 | Features + 24 h targets + row flags | Done: `reports/features_and_targets.md` |
-| Storage gateway: local Parquet or Hopsworks, one file/group per feature group | Local and Hopsworks round-trip verified (insert, read-back, upsert) |
+| Storage gateway: local Parquet or Hopsworks, one file/group per feature group | Local Parquet: tested. Hopsworks: **not currently verified**, the latest round-trip check failed (see "Known limitations") |
 | Hourly pipeline (code + workflow) | Running on GitHub Actions. The refill of missed hours is tested offline; it still needs a successful live run |
 | EDA for all metrics | Done: `notebooks/01`-`03`, plots in `reports/eda` |
 | Models: naive, SARIMAX, Ridge, RandomForest, LSTM | Done: `reports/model_comparison.md` |
@@ -63,7 +63,8 @@ including the choice of the winner, with all dates moved back by 1, 2 and 3 week
 - **Only three autumn months of data**: no summer heat, no monsoon, 126 rainy hours. Results can change in other seasons.
 - **GitHub starts "hourly" jobs only every 3 to 8 hours.** The job used to store just the newest hour, so holes made the 24 h lags empty and no feature rows were saved from about 21 December. Each run now tries to refill the missing hours of the last 4 days, with Open-Meteo alone if OpenWeather history does not answer, and fails if a city has no fresh forecast row. Tested offline; the one live run before this fix refilled nothing, because OpenWeather timed out. Older holes need the "Backfill history" workflow.
 - **Open-Meteo `past_days` is limited to 92 days.** Longer history needs its archive endpoint.
-- **Hopsworks on Windows:** Login works, but a Windows Application Control policy blocks a native DLL needed by `get_feature_store()`. Local development uses Parquet; Hopsworks writes, reads, and upserts are verified on Linux via GitHub Actions (`hopsworks_check.yml`).
+- **Hopsworks on Windows:** Login works, but a Windows Application Control policy blocks a native DLL needed by `get_feature_store()`. Local development uses Parquet; Hopsworks is used from Linux on GitHub Actions.
+- **The Hopsworks integration is not currently verified.** The round-trip check (`hopsworks_check.yml`: insert, read back, upsert) has passed before, on 16 December 2026 and last on 17 December at 08:25 UTC. None of the five later runs that day passed: two failed and three stopped at the 10-minute limit. In the latest run (17 December, 13:56 UTC) the insert was read back, but the upsert was not. The cause is not known yet. The check must pass again before the Hopsworks jobs are relied on.
 
 ## Setup
 ```powershell
