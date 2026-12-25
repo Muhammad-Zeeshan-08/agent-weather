@@ -1,24 +1,29 @@
-﻿# Core
+# Core
 python-dotenv
 requests
-pandas
+pandas>=2.2,<3        # Hopsworks 5.2 does not work with pandas 3
 numpy
 pyarrow
 pytest
 
-# Add later when required
-# Feature Store
-# hopsworks
+# Modelling. Pinned: a saved model must be loaded with the same version that saved it
+scikit-learn==1.9.1
+statsmodels==0.15.0
+torch==2.16.0
+shap==0.51.0
+joblib
+matplotlib
 
-# Modelling (will install later when needed)
-# scikit-learn
-# prophet
-# tensorflow
-# shap
+# Notebooks
+ipykernel
+nbconvert
 
-# Agents
+# Feature Store + Model Registry (installed in the GitHub Actions workflows, Linux only for now)
+# hopsworks==5.2.*
+
+# Agents (Week 3)
 # langgraph
 # langchain-groq
 
-# Dashboard
+# Dashboard (Week 4)
 # streamlit

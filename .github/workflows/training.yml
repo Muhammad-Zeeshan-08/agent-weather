@@ -1,0 +1,43 @@
+# Training job: compare the model families, register the winners that beat the current models.
+# It runs on schedule only when the repository variable TRAINING_ENABLED is "true"
+# (GitHub -> Settings -> Secrets and variables -> Actions -> Variables). "Run workflow" always works.
+# The Drift Agent (Week 3) will start this same workflow through workflow_dispatch.
+name: Training pipeline
+
+on:
+  schedule:
+    - cron: "37 1 * * *"     # 06:37 in Pakistan
+  workflow_dispatch:
+
+concurrency:
+  group: training-pipeline
+  cancel-in-progress: false
+
+jobs:
+  train:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.TRAINING_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt "hopsworks==5.2.*" deltalake confluent-kafka
+      - name: Train, compare and register
+        run: python -m scripts.run_training_pipeline
+        env:
+          STORAGE_BACKEND: hopsworks
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}
+      - name: Keep the reports of this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-reports
+          path: |
+            reports/model_metrics.json
+            reports/model_comparison.md
+            reports/shap/

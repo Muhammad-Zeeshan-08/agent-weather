@@ -2,11 +2,14 @@
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 import scripts.run_feature_pipeline as fp
 import scripts.run_hourly_pipeline as hp
 import src.storage.store as store
+from src.preprocessing.cleaning import OPENWEATHER_AIR
 from src.storage.schemas import FEATURES_FG_NAME, RAW_COLUMNS, RAW_FG_NAME, to_raw_schema
+from src.utils import http
 from src.utils.config import TIME_COL
 
 END = pd.Timestamp("2026-12-16 10:00", tz="UTC")
@@ -35,6 +38,10 @@ def raw_history(city, hours=120, end=END, seed=0, **overrides) -> pd.DataFrame:
 def local_store(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "LOCAL_PATH", tmp_path / "raw.parquet")
     monkeypatch.setenv("STORAGE_BACKEND", "local")
+
+    def offline(**kw):
+        raise RuntimeError("no internet in tests")
+    monkeypatch.setattr(hp, "fetch_history", offline)
     return tmp_path
 
 
@@ -129,10 +136,141 @@ def test_hourly_run_reports_a_failed_city_and_still_saves_the_rest(local_store):
     assert "karachi" in result["latest_forecast_hour"]
 
 
-def test_hourly_run_without_enough_history_saves_no_feature_rows(local_store):
+def test_hourly_run_without_enough_history_saves_no_feature_rows(local_store, monkeypatch):
     result = hp.run(("karachi",), fetch=fake_fetch(END))     # store is empty: only 1 raw row exists
     assert result["feature_rows_saved"] == 0 and result["feature_backend"] is None
     assert result["raw_rows_saved"] == 1
+    monkeypatch.setattr(hp, "run", lambda: result)
+    assert hp.main() == 1                                    # the job must turn red, not stay green
+
+
+def exit_code(result, monkeypatch) -> int:
+    monkeypatch.setattr(hp, "run", lambda: result)
+    return hp.main()
+
+
+def test_job_is_red_when_only_old_feature_rows_are_saved(local_store, monkeypatch):
+    # 39 hours are missing: rows from before the hole are still saved, but there is nothing to forecast from
+    seed_raw_store(end=END - pd.Timedelta(hours=40))
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert result["feature_rows_saved"] > 0 and result["stale_cities"] == []
+    assert result["cities_without_fresh_forecast_row"] == ["karachi", "lahore"]
+    assert exit_code(result, monkeypatch) == 1
+
+
+def test_job_is_red_when_one_city_has_no_forecast_row(local_store, monkeypatch):
+    store.save_features(raw_history("karachi", end=END - pd.Timedelta(hours=1)), RAW_FG_NAME)
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert result["cities_without_fresh_forecast_row"] == ["lahore"]
+    assert exit_code(result, monkeypatch) == 1
+
+
+def test_job_is_red_when_a_city_has_only_old_raw_data(local_store, monkeypatch):
+    seed_raw_store(end=END - pd.Timedelta(hours=5))
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END, fail=("lahore",)))
+    assert result["stale_cities"] == ["lahore"]
+    # the raw check must work on its own too
+    assert exit_code({**result, "cities_without_fresh_forecast_row": []}, monkeypatch) == 1
+
+
+def test_job_is_green_when_every_city_has_a_fresh_forecast_row(local_store, monkeypatch):
+    seed_raw_store()
+    assert exit_code(hp.run(("karachi", "lahore"), fetch=fake_fetch(END)), monkeypatch) == 0
+
+
+def fake_history(end):
+    """Stands in for fetch_history: complete hourly rows up to `end`."""
+    def fetch(days, cities, **options):
+        return pd.concat([raw_history(c, days * 24, end) for c in cities], ignore_index=True), {}
+    return fetch
+
+
+def test_hourly_run_refills_hours_that_the_scheduler_missed(local_store, monkeypatch):
+    # the job last ran 8 hours ago, so 7 hours per city are missing: too long for imputation
+    seed_raw_store(end=END - pd.Timedelta(hours=8))
+    broken = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert broken["hours_missing"] == 14 and broken["hours_refilled"] == 0
+    assert broken["latest_forecast_hour"]["karachi"] != str(END)   # stuck at the last hour before the hole
+
+    monkeypatch.setattr(hp, "fetch_history", fake_history(END - pd.Timedelta(hours=1)))
+    fixed = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert fixed["hours_refilled"] == 14
+    assert fixed["latest_forecast_hour"] == {"karachi": str(END), "lahore": str(END)}
+    assert hp.run(("karachi", "lahore"), fetch=fake_fetch(END))["hours_missing"] == 0   # stays fixed
+
+
+def test_refill_works_without_openweather_history(local_store, monkeypatch):
+    """The real case of 24 December: Open-Meteo answered, OpenWeather history timed out."""
+    seed_raw_store(end=END - pd.Timedelta(hours=60))
+    asked = {}
+
+    def open_meteo_only(days, cities, optional=(), **request):
+        asked["optional"] = optional
+        rows, _ = fake_history(END - pd.Timedelta(hours=1))(days, cities)
+        rows[OPENWEATHER_AIR] = np.nan
+        return rows, {}
+    monkeypatch.setattr(hp, "fetch_history", open_meteo_only)
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert asked["optional"] == ("OpenWeather air history",)
+    assert result["latest_forecast_hour"] == {"karachi": str(END), "lahore": str(END)}
+
+
+def test_snapshot_is_saved_even_if_the_store_cannot_be_read(local_store, monkeypatch):
+    seed_raw_store()
+
+    def broken(name):
+        raise RuntimeError("read timeout")
+    with monkeypatch.context() as m:
+        m.setattr(hp, "load_features", broken)
+        with pytest.raises(RuntimeError, match="read timeout"):   # the job is red ...
+            hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    saved = store.load_features(RAW_FG_NAME)
+    assert saved.groupby("city")[TIME_COL].max().eq(END).all()     # ... but the new hour is stored
+
+
+def test_a_dead_history_api_cannot_use_up_the_job_time(monkeypatch):
+    """Every request times out. Add up the waiting time instead of really waiting."""
+    waited = []
+
+    def timeout(url, params=None, timeout=0):
+        waited.append(timeout)
+        raise requests.Timeout("slow")
+    monkeypatch.setenv("OPENWEATHER_API_KEY", "test")
+    monkeypatch.setattr(http.requests, "get", timeout)
+    monkeypatch.setattr(http.time, "sleep", waited.append)
+    gaps = pd.DataFrame({"city": ["karachi", "lahore"], TIME_COL: [END, END]})
+    assert hp.refill(gaps, hp.LOOKBACK_HOURS).empty
+    assert waited and sum(waited) < 5 * 60
+
+
+def test_rows_with_empty_columns_are_refilled_later(local_store, monkeypatch):
+    for c in ("karachi", "lahore"):
+        rows = raw_history(c, end=END - pd.Timedelta(hours=1))
+        rows.loc[rows[TIME_COL] > END - pd.Timedelta(hours=20), OPENWEATHER_AIR] = np.nan
+        store.save_features(rows, RAW_FG_NAME)
+    monkeypatch.setattr(hp, "fetch_history", fake_history(END - pd.Timedelta(hours=1)))
+    result = hp.run(("karachi", "lahore"), fetch=fake_fetch(END))
+    assert result["hours_missing"] == result["hours_refilled"] == 2 * 19
+    assert store.load_features(RAW_FG_NAME).notna().all(axis=None)
+
+
+def test_refill_never_erases_a_stored_value():
+    old, new = raw_history("karachi", hours=2), raw_history("karachi", hours=2)
+    old["temp_om"], new["pm25_ow"] = np.nan, np.nan
+    merged = hp.keep_known_values(new, old)
+    assert merged["temp_om"].tolist() == new["temp_om"].tolist()
+    assert merged["pm25_ow"].tolist() == old["pm25_ow"].tolist()
+
+
+def test_hourly_run_survives_a_total_snapshot_failure(local_store, monkeypatch):
+    seed_raw_store(end=END - pd.Timedelta(hours=3))
+    monkeypatch.setattr(hp, "fetch_history", fake_history(END - pd.Timedelta(hours=1)))
+
+    def down(cities, now=None):
+        raise RuntimeError("No city snapshot could be collected")
+    result = hp.run(("karachi", "lahore"), fetch=down, now=END)
+    assert result["stale_cities"] == [] and set(result["failures"]) == {"karachi", "lahore"}
+    assert result["latest_forecast_hour"]["karachi"] == str(END - pd.Timedelta(hours=1))
 
 
 # ------------------------------------------------------------------ schema + store
