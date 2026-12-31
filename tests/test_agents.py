@@ -9,11 +9,12 @@ import pytest
 import scripts.run_agents as run_agents
 import src.agents.forecast_agent as fa
 import src.storage.store as store
-from src.agents.alert_agent import is_new, template_texts, write_texts
+from src.agents.alert_agent import is_new, still_fits, template_texts, write_texts
 from src.agents.graph import after_alert, after_forecast
 from src.agents.hazards import ADVICE, RULES, find_hazards, level_of
 from src.agents.llm import LanguageModel, check_numbers
 from src.agents.weather_report_agent import city_facts, report_reason
+from src.forecasting.near_term import correct, find_gaps
 from src.monitoring import github_actions
 from src.preprocessing.cleaning import clean_dataset
 from src.preprocessing.feature_engineering import build_feature_table
@@ -95,6 +96,11 @@ def test_find_hazards_uses_the_worst_hour_and_puts_the_most_dangerous_first():
     assert found[1]["value"] == 160 and found[1]["peak_time"] == start + pd.Timedelta(hours=2)
     assert (found[1]["starts"], found[1]["ends"]) == (start + pd.Timedelta(hours=1), start + pd.Timedelta(hours=3))
     assert found[2]["value"] == 3
+
+
+def test_wind_alerts_use_the_unit_that_people_know():
+    found = find_hazards(forecast_rows("wind_speed_ms", [5, 12]))
+    assert (found[0]["value"], found[0]["unit"], found[0]["level"]) == (43, "km/h", 1)
 
 
 # ------------------------------------------------------------------ language model
@@ -180,7 +186,7 @@ def test_wind_direction_is_averaged_as_a_vector():
 def test_a_full_run_without_models_and_without_llm(agents):
     save_history()
     state = run_agents.run(NOW)
-    assert state["errors"] == []
+    assert state["errors"] == [] and len(state["memory"]["gaps"]) == 2 * 4      # corrected already in the first run
 
     ledger = store.load_log(FORECAST_LEDGER)
     assert len(ledger) == 2 * 8 * 24 and set(ledger["model"]) == {"naive"}
@@ -210,6 +216,38 @@ def test_the_next_run_remembers_alerts_and_report_and_never_changes_a_forecast(a
     assert len(store.load_log(REPORTS_LOG)) == 1 and len(store.load_log(LEDGER_STATE)) == 2
 
 
+def test_the_next_hours_follow_the_newest_measurement():
+    """Karachi on 31 December: measured 88, but the forecast for that hour (made a day before) said 68."""
+    last = NOW.floor("h")
+    table = pd.DataFrame({"city": "karachi", TIME_COL: [last - pd.Timedelta(hours=1), last], "aqi_us": [50.0, 88.0],
+                          "temperature_c": [20.0, np.nan], "humidity_pct": 50.0, "wind_speed_ms": 1.0})
+    said = pd.DataFrame({"city": "karachi", "metric": ["aqi_us", "aqi_us", "temperature_c", "wind_speed_ms"],
+                         "target_time": last, "forecast": [68.0, 10.0, 20.0, 4.0]})
+    gaps = {g["metric"]: g for g in find_gaps(table, said)}
+    assert {m: g["gap"] for m, g in gaps.items()} == {"aqi_us": 20.0, "wind_speed_ms": -3.0}   # the first row counts
+
+    coming = pd.concat([forecast_rows("aqi_us", [70] * 24), forecast_rows("wind_speed_ms", [2, 2]), forecast_rows("uv_index", [3])])
+    after = correct(coming, list(gaps.values()))
+    aqi = after.loc[after["metric"] == "aqi_us", "forecast"].to_numpy()
+    assert aqi[0] == pytest.approx(70 + 20 * 23 / 24) and aqi[-1] == 70 and (np.diff(aqi) < 0).all()
+    assert after.loc[after["metric"] == "wind_speed_ms", "forecast"].iloc[0] == 0          # never below zero
+    assert after.loc[after["metric"] == "uv_index", "forecast"].tolist() == [3]
+    assert coming["forecast"].iloc[0] == 70                                                # the input is not changed
+
+
+def test_the_correction_reaches_the_alerts_but_not_the_ledger(agents):
+    save_history()
+    run_agents.run(NOW)
+    later = NOW + pd.Timedelta(hours=1)
+    save_history(later.floor("h"), hours=201, us_aqi_om=260.0)
+    state = run_agents.run(later)
+    ledger = store.load_log(FORECAST_LEDGER)
+    now_said = ledger[(ledger["metric"] == "aqi_us") & (ledger["target_time"] > later)].sort_values("target_time")
+    shown = state["forecasts"].query("metric == 'aqi_us'").sort_values("target_time")
+    assert now_said["forecast"].iloc[0] < 150 < shown["forecast"].iloc[0]
+    assert {g["metric"] for g in state["memory"]["gaps"]} == {"aqi_us", "temperature_c", "humidity_pct", "wind_speed_ms"}
+
+
 def test_a_lasting_hazard_is_announced_again_after_a_day_and_a_worse_one_at_once(agents):
     save_history()
     run_agents.run(NOW)
@@ -229,6 +267,14 @@ def test_old_text_is_refreshed_when_its_peak_is_over(agents):
     save_history(later.floor("h"), hours=220)
     state = run_agents.run(later)
     assert state["alerts"] and all(pd.Timestamp(a["peak_time"]) > later for a in state["alerts"])
+
+
+@pytest.mark.parametrize("change, fits", [
+    ({}, True), ({"value": 184}, True), ({"value": 160}, False), ({"level": 1}, False),
+    ({"peak_time": NOW + pd.Timedelta(hours=9)}, False)])
+def test_an_alert_text_stays_only_while_its_numbers_fit(change, fits):
+    old = {**hazard(), "peak_time": str(hazard()["peak_time"])}
+    assert still_fits(old, hazard(**change), NOW) is fits
 
 
 def test_a_broken_model_is_replaced_by_naive_and_reported(agents):

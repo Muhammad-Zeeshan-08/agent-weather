@@ -70,6 +70,13 @@ def is_new(hazard: dict, sent: dict[str, str]) -> bool:
     return not any(f"{hazard['city']}|{hazard['hazard']}|{level}" in sent for level in range(hazard["level"], 5))
 
 
+def still_fits(old: dict, hazard: dict, now: pd.Timestamp) -> bool:
+    """Can the text of the last run stay? Not if its numbers no longer agree with the forecast on the same page."""
+    peak = pd.Timestamp(old["peak_time"])
+    return (old["level"] == hazard["level"] and peak > now and abs(peak - hazard["peak_time"]) <= pd.Timedelta(hours=3)
+            and abs(old["value"] - hazard["value"]) <= 0.05 * abs(old["value"]))
+
+
 def make_alert_agent(llm: LanguageModel):
     def alert_agent(state: AgentState) -> dict:
         now, memory = state["now"], dict(state["memory"])
@@ -86,8 +93,8 @@ def make_alert_agent(llm: LanguageModel):
                          "alert_id": f"{state['run_id']}-{hazard['city']}-{hazard['hazard'].replace(' ', '-')}"}
                 new_alerts.append(alert)
                 sent[f"{hazard['city']}|{hazard['hazard']}|{hazard['level']}"] = str(now)
-            elif old and old["level"] == hazard["level"] and pd.Timestamp(old["peak_time"]) > now:
-                alert = old
+            elif old and still_fits(old, hazard, now):
+                alert = {**old, "starts": hazard["starts"], "ends": hazard["ends"]}
             else:       # already announced, but the old text no longer fits: show the current facts, send nothing
                 alert = {**hazard, **template_texts(hazard), "written_by": "template",
                          "issued_at": old["issued_at"] if old else now, "run_id": state["run_id"],

@@ -32,6 +32,7 @@ class Rule:
     unit: str
     limits: tuple[float, ...]     # limit of level 1, level 2, ...
     above: bool = True            # True: dangerous when high. False: dangerous when low
+    factor: float = 1             # from the stored unit to the unit people know (m/s -> km/h). The limits are not changed
 
 
 RULES = (
@@ -39,7 +40,7 @@ RULES = (
     Rule("heat", "temperature_c", "°C", (35, 40, 45)),
     Rule("cold", "temperature_c", "°C", (10, 4, 0), above=False),
     Rule("strong sun", "uv_index", "UV", (6, 8, 11)),
-    Rule("strong wind", "wind_speed_ms", "m/s", (10.8, 17.2, 24.5)),
+    Rule("strong wind", "wind_speed_ms", "km/h", (10.8, 17.2, 24.5), factor=3.6),
     Rule("heavy rain", "precip_mm", "mm/h", (2.5, 7.6, 50)),
     Rule("very humid air", "humidity_pct", "%", (95,)),
     Rule("very dry air", "humidity_pct", "%", (20, 10), above=False),
@@ -101,8 +102,9 @@ def find_hazards(forecasts: pd.DataFrame) -> list[dict]:
                 continue
             worst = g.loc[g["forecast"].idxmax() if rule.above else g["forecast"].idxmin()]
             hours = g.loc[levels > 0, "target_time"]
+            value = round(float(worst["forecast"]) * rule.factor, 0 if metric in WHOLE_NUMBERS or rule.factor != 1 else 1)
             found.append({"city": city, "metric": metric, "hazard": rule.hazard, "level": int(levels.max()),
-                          "severity": SEVERITY[int(levels.max())], "value": round(float(worst["forecast"]), 0 if metric in WHOLE_NUMBERS else 1),
+                          "severity": SEVERITY[int(levels.max())], "value": value,
                           "unit": rule.unit, "starts": hours.min(), "ends": hours.max(),
                           "peak_time": worst["target_time"]})
     return sorted(found, key=lambda h: (-h["level"], h["city"], h["hazard"]))
