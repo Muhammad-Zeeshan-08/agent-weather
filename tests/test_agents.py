@@ -262,6 +262,15 @@ def test_unreadable_state_does_not_overwrite_the_memory(agents):
     assert real(LEDGER_STATE).empty
 
 
+def test_an_old_store_file_does_not_hide_the_newer_feature_file(agents, tmp_path):
+    save_history(NOW.floor("h") - pd.Timedelta(days=10))               # left over from an older run
+    path = tmp_path / "features_model.parquet"
+    raw = pd.concat([raw_history(c, 200, NOW.floor("h")) for c in ("karachi", "lahore")])
+    build_feature_table(clean_dataset(raw)[0]).to_parquet(path, index=False)
+    agents.setattr(fa, "FEATURE_PATH", path)
+    assert run_agents.run(NOW)["errors"] == []
+
+
 # ------------------------------------------------------------------ GitHub
 @pytest.fixture
 def github(agents):

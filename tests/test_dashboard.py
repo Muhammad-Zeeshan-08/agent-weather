@@ -15,7 +15,6 @@ from tests.test_agents import NOW, agents, save_history  # noqa: F401  (agents i
 
 @pytest.fixture
 def open_page(agents):  # noqa: F811
-    agents.setattr(data, "FEATURE_PATH", BASE_DIR / "does-not-exist.parquet")
     agents.setenv("DASHBOARD_NOW", str(NOW))
 
     def run():
@@ -51,7 +50,7 @@ def test_the_page_shows_forecast_alerts_report_and_failed_calls(open_page):
 def test_a_store_that_does_not_answer_gives_a_message_and_no_crash(open_page, agents):  # noqa: F811
     def broken(*args):
         raise ConnectionError("no network")
-    agents.setattr(data, "load_features", broken)
+    agents.setattr(data, "read_features", broken)
     agents.setattr(data, "load_log", broken)
     assert "Some data could not be loaded" in open_page().error[0].value
 

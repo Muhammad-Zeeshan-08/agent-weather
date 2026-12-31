@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.agents.forecast_agent import read_features
 from src.agents.state import local_time
 from src.monitoring.drift import forecast_errors
-from src.preprocessing.feature_engineering import FEATURE_PATH
-from src.storage.schemas import (AGENT_CALLS, ALERTS_LOG, DRIFT_LOG, FEATURES_FG_NAME, FORECAST_LEDGER, LEDGER_STATE,
-                                 REPORTS_LOG, TRAINING_LOG)
-from src.storage.store import _backend, load_features, load_log
+from src.storage.schemas import (AGENT_CALLS, ALERTS_LOG, DRIFT_LOG, FORECAST_LEDGER, LEDGER_STATE, REPORTS_LOG,
+                                  TRAINING_LOG)
+from src.storage.store import load_log
 from src.utils.config import BASE_DIR, TIME_COL
 
 REPORTS = BASE_DIR / "reports"
@@ -28,9 +28,7 @@ def load_everything() -> tuple[dict[str, pd.DataFrame], list[str]]:
     """(tables, problems). One table that cannot be read must not take the whole page down."""
     tables, problems = {}, []
     try:
-        features = load_features(FEATURES_FG_NAME)
-        if features.empty and _backend() == "local" and FEATURE_PATH.exists():
-            features = pd.read_parquet(FEATURE_PATH)
+        features = read_features()
     except Exception as exc:
         features = pd.DataFrame()
         problems.append(f"features ({type(exc).__name__})")

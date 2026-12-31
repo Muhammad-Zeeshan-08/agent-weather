@@ -34,15 +34,25 @@ HISTORY_DAYS = 30        # SARIMAX and the LSTM need the hours before; more only
 MAX_FEATURE_AGE = 6      # hours. Older data would leave a large part of the next 24 hours empty
 
 
-def load_table() -> pd.DataFrame:
-    """All feature rows of the active cities. On my computer the file of run_feature_pipeline is fine too."""
+def read_features() -> pd.DataFrame:
+    """The feature rows of the store. On my computer the file of run_feature_pipeline is used if it is newer,
+    because that script writes to the store only with --save-store."""
     table = load_features(FEATURES_FG_NAME)
-    if table.empty and _backend() == "local" and FEATURE_PATH.exists():
-        table = pd.read_parquet(FEATURE_PATH)
+    if _backend() == "local" and FEATURE_PATH.exists():
+        file = pd.read_parquet(FEATURE_PATH)
+        if table.empty or file[TIME_COL].max() > table[TIME_COL].max():
+            table = file
     if table.empty:
-        raise RuntimeError("The feature store has no feature rows. Run the backfill and feature pipelines first")
+        return table
     table[TIME_COL] = pd.to_datetime(table[TIME_COL], utc=True).astype("datetime64[ns, UTC]")
     return table[table["city"].isin(ACTIVE_CITIES)].sort_values(["city", TIME_COL]).reset_index(drop=True)
+
+
+def load_table() -> pd.DataFrame:
+    table = read_features()
+    if table.empty:
+        raise RuntimeError("The feature store has no feature rows. Run the backfill and feature pipelines first")
+    return table
 
 
 def as_metric(predictions: pd.DataFrame, metric: str) -> pd.Series:
