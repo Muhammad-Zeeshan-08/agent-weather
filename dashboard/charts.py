@@ -1,21 +1,21 @@
 """
 dashboard/charts.py
 -------------------
-All charts of the dashboard (Altair). Rules: observed = grey, forecast = blue, naive = orange, one axis per chart.
+All charts of the dashboard (Altair). Rules: measured = grey, forecast = blue, one axis per chart.
 """
 from __future__ import annotations
 
 import altair as alt
 import pandas as pd
 
-INK, GREY, BLUE, ORANGE, RED = "#191919", "#8a8f98", "#257de0", "#f47230", "#dc3c3d"
+INK, GREY, BLUE, RED = "#14183a", "#7d8296", "#2f5fd0", "#dc3c3d"
 
 # metric -> (title, unit, decimals)
 LABELS = {
     "aqi_us": ("Air quality (AQI)", "", 0), "temperature_c": ("Temperature", "°C", 1),
     "precip_mm": ("Rain amount", "mm", 1), "rain_probability": ("Chance of rain", "%", 0),
     "humidity_pct": ("Humidity", "%", 0), "uv_index": ("UV index", "", 1),
-    "wind_speed_ms": ("Wind speed", "m/s", 1), "wind_dir_deg": ("Wind direction", "°", 0),
+    "wind_speed_ms": ("Wind speed", "km/h", 0), "wind_dir_deg": ("Wind direction", "°", 0),
     "pm25": ("PM2.5", "µg/m³", 0),
 }
 COMPASS = "datum.value == 0 ? 'N' : datum.value == 90 ? 'E' : datum.value == 180 ? 'S' : datum.value == 270 ? 'W' : 'N'"
@@ -27,14 +27,14 @@ def title(metric: str) -> str:
 
 
 def _finish(chart, height: int):
-    return (chart.properties(height=height).configure_view(strokeWidth=0)
+    return (chart.properties(height=height, background="transparent").configure_view(strokeWidth=0)
             .configure_axis(grid=True, gridColor="#ececec", domainColor="#cfcfcf", tickColor="#cfcfcf",
-                            labelColor="#666666", titleColor="#666666", labelFontSize=11)
+                            labelColor="#3d456f", titleColor="#3d456f", labelFontSize=13, titleFontSize=13)
             .configure_legend(labelColor=INK, title=None, orient="top"))
 
 
-def forecast_chart(rows: pd.DataFrame, metric: str, now: pd.Timestamp):
-    """rows: time, value, kind ('observed' / 'forecast')."""
+def forecast_chart(rows: pd.DataFrame, metric: str, now: pd.Timestamp, limits_shown: list[tuple[float, str]] = ()):
+    """rows: time, value, kind ('measured' / 'forecast'). limits_shown: (value, text) of the alert limits that are near the data."""
     limits = {"wind_dir_deg": [0, 360], "rain_probability": [0, 100], "humidity_pct": [0, 100]}
     axis = alt.Axis(title=None, tickCount=4)
     if metric == "wind_dir_deg":
@@ -42,20 +42,26 @@ def forecast_chart(rows: pd.DataFrame, metric: str, now: pd.Timestamp):
     if metric in limits:
         scale = alt.Scale(domain=limits[metric])
     elif metric in ("precip_mm", "uv_index"):       # 0.0008 mm of rain must not look like a storm
-        scale = alt.Scale(domain=[0, max(1, rows["value"].max())])
+        scale = alt.Scale(domain=[0, max(3 if metric == "uv_index" else 1, rows["value"].max())])
     else:
         scale = alt.Scale(zero=metric != "temperature_c", nice=True)
     base = alt.Chart(rows).encode(
         x=alt.X("time:T", title=None, axis=alt.Axis(format="%-I %p", tickCount=5, grid=False)),
         y=alt.Y("value:Q", axis=axis, scale=scale),
-        color=alt.Color("kind:N", scale=alt.Scale(domain=["observed", "forecast"], range=[GREY, BLUE]), legend=None),
+        color=alt.Color("kind:N", scale=alt.Scale(domain=["measured", "forecast"], range=[GREY, BLUE]), legend=None),
         tooltip=[alt.Tooltip("time:T", title="Time", format="%a %-I %p"), alt.Tooltip("kind:N", title="Type"),
                  alt.Tooltip("value:Q", title=title(metric), format=f".{LABELS[metric][2]}f")])
     # an angle jumps from 359 to 0 degrees, and a line would draw a wall there. So only dots for wind direction
     marks = base.mark_point(filled=True, size=28) if metric == "wind_dir_deg" else (
-        base.mark_line(strokeWidth=2) + base.mark_point(filled=True, size=90, opacity=0))
+        base.mark_line(strokeWidth=3) + base.mark_point(filled=True, size=200, opacity=0))
     line = alt.Chart(pd.DataFrame({"time": [now]})).mark_rule(color="#b5b5b5", strokeDash=[3, 3]).encode(x="time:T")
-    return _finish(line + marks, 170)
+    chart = line + marks
+    if limits_shown:
+        table = pd.DataFrame(limits_shown, columns=["value", "text"])
+        chart += alt.Chart(table).mark_rule(color=RED, strokeWidth=1).encode(y="value:Q")
+        chart += alt.Chart(table).mark_text(align="left", dx=4, dy=-7, color=INK, fontSize=12).encode(
+            x=alt.value(0), y="value:Q", text="text:N")
+    return _finish(chart, 300)
 
 
 def history_chart(rows: pd.DataFrame, metric: str):
@@ -99,7 +105,7 @@ def importance_chart(rows: pd.DataFrame):
 def drift_chart(rows: pd.DataFrame):
     """How much of its limit does every check use? 100 % = the limit."""
     rows = rows.assign(share=rows["score"] / rows["threshold"], state=rows["is_drift"].map({True: "drift", False: "ok"}),
-                       name=rows["metric"] + " · " + rows["city"])
+                       name=rows["metric"].map(lambda m: LABELS[m][0]) + rows["city"].map(lambda c: "" if c == "all" else f", {c.capitalize()}"))
     bars = alt.Chart(rows).mark_bar(cornerRadiusEnd=4, height=12).encode(
         x=alt.X("share:Q", title="Score as a share of its limit", axis=alt.Axis(format="%", tickCount=6)),
         y=alt.Y("name:N", sort="-x", title=None, axis=alt.Axis(grid=False, labelLimit=220, labelOverlap=False)),
@@ -107,4 +113,4 @@ def drift_chart(rows: pd.DataFrame):
         tooltip=["name", "drift_type", alt.Tooltip("score:Q", format=".2f"), alt.Tooltip("threshold:Q", format=".2f"),
                  "state", "details"])
     limit = alt.Chart(pd.DataFrame({"share": [1.0]})).mark_rule(color=INK, strokeDash=[4, 3]).encode(x="share:Q")
-    return _finish(bars + limit, 24 * len(rows) + 50)
+    return _finish(bars + limit, 24 * len(rows) + 90)
