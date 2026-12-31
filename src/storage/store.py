@@ -2,6 +2,8 @@
 Making a Feature Store (FS) Gateway: One place that knows WHERE features are saved. The rest of the project only calls:
     save_features(df)      -> saves, returns the name of the backend that was used
     load_features()        -> returns a DataFrame (sorted by city and time)
+    append_log(rows, name) -> adds rows to one of the log tables in schemas.LOG_TABLES
+    load_log(name)         -> all rows of that log table, oldest first
 
 Which backend is used is chosen with the STORAGE_BACKEND environment variable:
 
@@ -9,7 +11,7 @@ Which backend is used is chosen with the STORAGE_BACKEND environment variable:
     hopsworks             -> Hopsworks Feature Store. If it fails, we RAISE (fail loudly). This will Use on GitHub Actions and for the final submission.
     Fallback    (auto)    -> try Hopsworks, fall back to local with a loud WARNING. Only for my own machine while Hopsworks is blocked.
 """
-from src.storage.schemas import RAW_FG_NAME, to_raw_schema
+from src.storage.schemas import LOG_TABLES, to_log_schema
 import logging
 import os
 from functools import lru_cache
@@ -184,6 +186,44 @@ def load_features(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
     df = df.copy()
     df[TIME_COL] = pd.to_datetime(df[TIME_COL], utc=True)
     return df.sort_values(PRIMARY_KEYS).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------- log tables
+def append_log(rows, name: str) -> int:
+    """Add rows to a log table. A row with the same keys as a stored row replaces it. Returns the row count."""
+    table = LOG_TABLES[name]
+    df = to_log_schema(rows, name).drop_duplicates(table["keys"], keep="last")
+    if df.empty:
+        return 0
+    if _backend() == "hopsworks":
+        fg = _feature_store().get_or_create_feature_group(
+            name=name, version=1, primary_key=table["keys"], event_time=table["time"],
+            description="AgentWeather log table", online_enabled=False, time_travel_format="HUDI")
+        fg.insert(df, write_options={"wait_for_job": False})
+        log.info("Saved %d rows to Hopsworks log '%s'", len(df), name)
+        return len(df)
+
+    path = _local_path(name)
+    if path.exists():
+        df_all = pd.concat([pd.read_parquet(path), df], ignore_index=True)
+        df_all = to_log_schema(df_all, name).drop_duplicates(table["keys"], keep="last")
+    else:
+        df_all = df
+    tmp = path.with_suffix(".tmp")
+    df_all.to_parquet(tmp, index=False)
+    os.replace(tmp, path)
+    return len(df)
+
+
+def load_log(name: str) -> pd.DataFrame:
+    """All rows of a log table, oldest first. Empty (with the right columns) if nothing was logged yet.
+    A store that does not answer raises an error, so "no rows" and "no connection" are never mixed up."""
+    if _backend() == "hopsworks":
+        fg = _feature_store().get_feature_group(name=name, version=1)   # None if it does not exist yet
+        df = pd.DataFrame() if fg is None else fg.read()
+    else:
+        df = _load_local(name)
+    return to_log_schema(df, name).sort_values(LOG_TABLES[name]["time"]).reset_index(drop=True)
 
 
 # ---------------------------------------------------------------- quick manual test
