@@ -89,17 +89,22 @@ def _hopsworks_newest(metric: str):
 
 
 # ---------------------------------------------------------------- public functions
-def _champion_folder(metric: str) -> Path | None:
+def _champion_folder(metric: str) -> tuple[Path | None, int]:
+    """(folder with the files, version number) of the current best model."""
     if _backend() == "hopsworks":
         newest = _hopsworks_newest(metric)
-        return None if newest is None else Path(newest.download())
-    return _local_newest(metric)
+        return (None, 0) if newest is None else (Path(newest.download()), int(newest.version))
+    newest = _local_newest(metric)
+    return newest, 0 if newest is None else int(newest.name[1:])
 
 
 def load_champion(metric: str):
     """(model, info) of the current best model, or None if nothing is registered yet."""
-    folder = _champion_folder(metric)
-    return None if folder is None else _read_files(folder)
+    folder, version = _champion_folder(metric)
+    if folder is None:
+        return None
+    model, info = _read_files(folder)
+    return model, {**info, "version": version}
 
 
 def load_evaluation_copy(metric: str):
@@ -107,7 +112,7 @@ def load_evaluation_copy(metric: str):
 
     A version without this file cannot be compared, so save_if_better() then keeps it.
     """
-    folder = _champion_folder(metric)
+    folder, _ = _champion_folder(metric)
     if folder is None or not (folder / EVALUATION_FILE).exists():
         return None
     return _read_files(folder, EVALUATION_FILE)
