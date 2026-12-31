@@ -58,3 +58,16 @@ def test_empty_source_counts_as_failure(sources, monkeypatch):
 def test_invalid_days_are_rejected(bad):
     with pytest.raises(ValueError, match="days must be"):
         hb.fetch_history(days=bad, cities=("karachi",))
+
+
+def test_an_optional_source_may_fail_but_a_mandatory_one_may_not(sources, monkeypatch):
+    def down(**kw):
+        raise RuntimeError("timeout")
+    optional = ("OpenWeather air history",)
+    monkeypatch.setattr(hb, "fetch_openweather_air_history", down)
+    df, failures = hb.fetch_history(days=1, cities=("karachi",), optional=optional)
+    assert len(df) == 24 and failures == {} and "pm25_ow" not in df
+
+    monkeypatch.setattr(hb, "fetch_openmeteo_weather", down)
+    with pytest.raises(RuntimeError, match="Open-Meteo weather"):
+        hb.fetch_history(days=1, cities=("karachi",), optional=optional)
