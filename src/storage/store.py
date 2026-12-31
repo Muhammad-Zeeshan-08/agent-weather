@@ -189,8 +189,11 @@ def load_features(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- log tables
-def append_log(rows, name: str) -> int:
-    """Add rows to a log table. A row with the same keys as a stored row replaces it. Returns the row count."""
+def append_log(rows, name: str, wait: bool = False) -> int:
+    """Add rows to a log table. A row with the same keys as a stored row replaces it. Returns the row count.
+
+    Hopsworks takes the rows at once, but a job writes them to the table later. wait=True stays until this job is
+    done and raises an error if it fails."""
     table = LOG_TABLES[name]
     df = to_log_schema(rows, name).drop_duplicates(table["keys"], keep="last")
     if df.empty:
@@ -199,7 +202,7 @@ def append_log(rows, name: str) -> int:
         fg = _feature_store().get_or_create_feature_group(
             name=name, version=1, primary_key=table["keys"], event_time=table["time"],
             description="AgentWeather log table", online_enabled=False, time_travel_format="HUDI")
-        fg.insert(df, write_options={"wait_for_job": False})
+        fg.insert(df, write_options={"wait_for_job": wait})
         log.info("Saved %d rows to Hopsworks log '%s'", len(df), name)
         return len(df)
 
@@ -220,7 +223,14 @@ def load_log(name: str) -> pd.DataFrame:
     A store that does not answer raises an error, so "no rows" and "no connection" are never mixed up."""
     if _backend() == "hopsworks":
         fg = _feature_store().get_feature_group(name=name, version=1)   # None if it does not exist yet
-        df = pd.DataFrame() if fg is None else fg.read()
+        try:
+            df = pd.DataFrame() if fg is None else fg.read()
+        except Exception as exc:
+            # the table was created, but the job behind the first insert has not written anything
+            if "No hudi properties found" not in str(exc):
+                raise
+            log.warning("Hopsworks log '%s' exists but has no data yet", name)
+            df = pd.DataFrame()
     else:
         df = _load_local(name)
     return to_log_schema(df, name).sort_values(LOG_TABLES[name]["time"]).reset_index(drop=True)
