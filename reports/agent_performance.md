@@ -2,7 +2,7 @@
 
 Written by `scripts/evaluate_agents.py`. Do not edit by hand.
 
-## Alert quality, 20 Nov to 17 Dec 2026
+## Alert quality of the forecasts 24 hours ahead, 20 Nov to 17 Dec 2026
 
 One case = one city and one day. Same level = share of the real hazards where the severity was right too.
 
@@ -18,6 +18,38 @@ One case = one city and one day. Same level = share of the real hazards where th
 | very dry air | 56 | 8 | 1 | 100% | 12% | 12% | 78% | 88% |
 
 A dash means that it cannot be calculated: the hazard did not happen, or there was no alert.
+
+## Next hours: correction with the newest measurement
+
+Average absolute error of the same forecasts, seen some hours before. Plain = made 24 hours ahead and never changed. Corrected = what the alerts and the dashboard use (`src/forecasting/near_term.py`).
+
+| Metric | Hours ahead | Plain | Corrected | Smaller by |
+|---|---|---|---|---|
+| aqi_us | 1 to 3 | 22.19 | 4.27 | 81% |
+| aqi_us | 4 to 12 | 22.11 | 12.75 | 42% |
+| aqi_us | 13 to 24 | 22.23 | 20.44 | 8% |
+| humidity_pct | 1 to 3 | 8.05 | 3.52 | 56% |
+| humidity_pct | 4 to 12 | 8.08 | 6.86 | 15% |
+| humidity_pct | 13 to 24 | 8.25 | 8.17 | 1% |
+| temperature_c | 1 to 3 | 0.94 | 0.47 | 50% |
+| temperature_c | 4 to 12 | 0.95 | 0.86 | 10% |
+| temperature_c | 13 to 24 | 0.97 | 0.97 | 0% |
+| wind_speed_ms | 1 to 3 | 0.55 | 0.38 | 32% |
+| wind_speed_ms | 4 to 12 | 0.55 | 0.54 | 3% |
+| wind_speed_ms | 13 to 24 | 0.56 | 0.56 | 0% |
+
+Is a limit reached in the next 6 hours? Asked again every hour.
+
+| Hazard | Forecasts | Hours with a hazard ahead | Precision | Recall |
+|---|---|---|---|---|
+| unhealthy air | plain | 937 | 87% | 92% |
+| unhealthy air | corrected | 937 | 98% | 97% |
+| very humid air | plain | 65 | 49% | 31% |
+| very humid air | corrected | 65 | 50% | 45% |
+| very dry air | plain | 80 | 100% | 11% |
+| very dry air | corrected | 80 | 66% | 62% |
+| cold | plain | 76 | 92% | 61% |
+| cold | corrected | 76 | 96% | 70% |
 
 ## Drift: complaints on normal days
 

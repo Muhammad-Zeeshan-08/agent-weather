@@ -8,6 +8,7 @@ How good are the agents? A test on past data, written to reports/agent_performan
               precision = share of the alerts that were right      (low = false alarms)
               recall    = share of the real hazards that were announced (low = missed dangers)
           The naive forecast goes through the same rules, for comparison.
+  NEXT HOURS  How much does the correction with the newest measurement help? (near_term.py)
   DRIFT   (a) How often would the Drift Agent have complained on normal days, with the textbook limit of 0.25
               and with the learned limit?
           (b) Does it notice faults that are planted on purpose, for example a sensor that shows 8 degrees too much?
@@ -27,6 +28,7 @@ from scripts.run_training_pipeline import REPORTS, compare, load_table, pick_win
 from src.agents.forecast_agent import as_metric
 from src.agents.hazards import RULES, level_of
 from src.forecasting.evaluation import METRICS, clip_predictions
+from src.forecasting.near_term import FADE_HOURS, fade
 from src.monitoring.drift import KEY_FEATURES, PSI_FLOOR, data_drift
 from src.utils.cities import get_city
 from src.utils.config import TIME_COL
@@ -78,6 +80,41 @@ def alert_quality(replay: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(result)
 
 
+# ---------------------------------------------------------------- next hours
+def next_hours(replay: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Every forecast as people would have seen it 1, 2, ... 24 hours before, plain and corrected.
+
+    Returns (average error by hours ahead, quality of the alerts for the next 6 hours).
+    """
+    errors, hazards = [], []
+    for (city, metric), g in replay[replay["metric"].isin(FADE_HOURS)].groupby(["city", "metric"]):
+        g = g.set_index("time").sort_index().asfreq("h")
+        gap = g["actual"] - g["forecast"]
+        ahead = pd.Series(range(1, 25), index=range(1, 25))
+        weight = fade(ahead, metric)
+        corrected = pd.DataFrame({k: g["forecast"] + gap.shift(k) * weight[k] for k in ahead})
+        for name, some in (("1 to 3", range(1, 4)), ("4 to 12", range(4, 13)), ("13 to 24", range(13, 25))):
+            known = corrected[some].notna()
+            errors.append({"metric": metric, "ahead": name, "n": int(known.sum().sum()),
+                           "plain": known.mul((g["forecast"] - g["actual"]).abs(), axis=0).where(known).sum().sum(),
+                           "corrected": corrected[some].sub(g["actual"], axis=0).abs().sum().sum()})
+        for rule in (r for r in RULES if r.metric == metric):
+            def soon(at) -> pd.DataFrame:
+                """Is the limit reached 1, 2 ... 6 hours after each hour? `at` = values for k hours ahead."""
+                return pd.DataFrame({k: at(k).shift(-k).map(lambda v: level_of(rule, v) > 0).where(at(k).shift(-k).notna())
+                                     for k in range(1, 7)})
+            real = soon(lambda k: g["actual"])
+            usable = real.notna().all(axis=1) & gap.notna()
+            real = real[usable].astype(bool).any(axis=1)
+            for who, at in (("plain", lambda k: g["forecast"]), ("corrected", lambda k: corrected[k])):
+                said = soon(at)[usable].eq(True).any(axis=1)
+                hazards.append({"hazard": rule.hazard, "who": who, "real": int(real.sum()), "said": int(said.sum()),
+                                "hit": int((real & said).sum())})
+    errors = pd.DataFrame(errors).groupby(["metric", "ahead"], sort=False).sum()
+    errors = errors[["plain", "corrected"]].div(errors["n"], axis=0).reset_index()
+    return errors, pd.DataFrame(hazards).groupby(["hazard", "who"], sort=False).sum().reset_index()
+
+
 # ---------------------------------------------------------------- drift
 def normal_days(table: pd.DataFrame, model_age_days: int, days: int = 30) -> dict:
     """Run the data drift check for each of the last `days` days with a model of the given age."""
@@ -117,7 +154,7 @@ def percent(value: float) -> str:
 def write_report(replay: pd.DataFrame, quality: pd.DataFrame, normal: list[dict], faults: pd.DataFrame) -> str:
     start, end = replay["time"].min(), replay["time"].max()
     lines = ["# Agent performance", "", "Written by `scripts/evaluate_agents.py`. Do not edit by hand.", "",
-             f"## Alert quality, {start:%d %b} to {end:%d %b %Y}", "",
+             f"## Alert quality of the forecasts 24 hours ahead, {start:%d %b} to {end:%d %b %Y}", "",
              "One case = one city and one day. Same level = share of the real hazards where the severity was right too.", "",
              "| Hazard | Cases | Real hazards | Alerts | Precision | Recall | Same level | Naive precision | Naive recall |",
              "|---" * 9 + "|"]
@@ -125,8 +162,19 @@ def write_report(replay: pd.DataFrame, quality: pd.DataFrame, normal: list[dict]
         lines.append(f"| {r.hazard} | {r.days} | {r.real} | {r.forecast_alerts} | {percent(r.forecast_precision)} | "
                      f"{percent(r.forecast_recall)} | {percent(r.forecast_same_level)} | {percent(r.naive_precision)} | "
                      f"{percent(r.naive_recall)} |")
-    lines += ["", "A dash means that it cannot be calculated: the hazard did not happen, or there was no alert.", "",
-              "## Drift: complaints on normal days", "",
+    lines += ["", "A dash means that it cannot be calculated: the hazard did not happen, or there was no alert.", ""]
+    errors, soon = next_hours(replay)
+    lines += ["## Next hours: correction with the newest measurement", "",
+              "Average absolute error of the same forecasts, seen some hours before. Plain = made 24 hours ahead and never "
+              "changed. Corrected = what the alerts and the dashboard use (`src/forecasting/near_term.py`).", "",
+              "| Metric | Hours ahead | Plain | Corrected | Smaller by |", "|---|---|---|---|---|"]
+    lines += [f"| {e.metric} | {e.ahead} | {e.plain:.2f} | {e.corrected:.2f} | {1 - e.corrected / e.plain:.0%} |"
+              for e in errors.itertuples()]
+    lines += ["", "Is a limit reached in the next 6 hours? Asked again every hour.", "",
+              "| Hazard | Forecasts | Hours with a hazard ahead | Precision | Recall |", "|---|---|---|---|---|"]
+    lines += [f"| {h.hazard} | {h.who} | {h.real} | {percent(h.hit / h.said if h.said else np.nan)} | {percent(h.hit / h.real)} |"
+              for h in soon.itertuples() if h.real]
+    lines += ["", "## Drift: complaints on normal days", "",
               "The data drift check, repeated for each of the last 30 days.", "",
               "| Age of the model | Checks | Drift with the textbook limit 0.25 | Drift with the learned limit |", "|---|---|---|---|"]
     lines += [f"| {n['model_age_days']} d | {n['checks']} | {n['textbook']:.0%} | {n['learned']:.0%} |" for n in normal]

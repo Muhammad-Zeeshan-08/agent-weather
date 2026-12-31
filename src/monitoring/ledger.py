@@ -10,6 +10,7 @@ at the end of a run and read again at the start of the next one. The ledger has 
     agentweather_ledger_state      what the agents must remember, as one JSON text per run:
         sent_alerts     when each alert was announced, so the same alert is not sent every hour
         active_alerts   the alerts that are valid now, with their texts
+        gaps            newest measurement minus forecast, to correct the next hours (near_term.py)
         last_report_at  when the last weather report was written
         last_retrain_at when the Drift Agent last started a training run
 """
@@ -25,7 +26,7 @@ from src.storage.store import append_log, load_log
 
 log = logging.getLogger(__name__)
 
-EMPTY_MEMORY = {"sent_alerts": {}, "active_alerts": [], "last_report_at": None, "last_retrain_at": None}
+EMPTY_MEMORY = {"sent_alerts": {}, "active_alerts": [], "gaps": [], "last_report_at": None, "last_retrain_at": None}
 
 
 def load_memory() -> tuple[dict, bool]:

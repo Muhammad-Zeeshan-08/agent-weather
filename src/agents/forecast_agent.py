@@ -11,6 +11,9 @@ A forecast that is in the ledger is never changed. Otherwise we could not check 
 
 If a metric has no registered model, or the model cannot predict an hour, the naive value ("same as now") is
 used and the ledger says model = naive.
+
+The ledger holds the plain model forecasts. The other agents and the dashboard get them with the next hours corrected
+by the newest measurement (src/forecasting/near_term.py).
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ import pandas as pd
 from src.agents.state import AgentState
 from src.forecasting.baseline import NaiveModel
 from src.forecasting.evaluation import METRICS, clip_predictions
+from src.forecasting.near_term import correct, find_gaps
 from src.forecasting.registry import load_champion
 from src.preprocessing.feature_engineering import FEATURE_PATH, HORIZON, wind_dir_from_sin_cos
 from src.storage.schemas import FEATURES_FG_NAME, FORECAST_LEDGER, to_log_schema
@@ -64,9 +68,11 @@ def as_metric(predictions: pd.DataFrame, metric: str) -> pd.Series:
 
 
 def make_forecasts(table: pd.DataFrame, now: pd.Timestamp, load=load_champion) -> tuple[pd.DataFrame, dict, list]:
-    """(forecast rows for the next 24 h, info of the models, problems)."""
+    """(forecast rows, info of the models, problems). The rows cover the next 24 h, and also the newest measured hour:
+    find_gaps() needs to know what the models say about it."""
     recent = table[table[TIME_COL] > now - pd.Timedelta(days=HISTORY_DAYS)].reset_index(drop=True)
-    rows = recent.loc[recent[TIME_COL] > now - pd.Timedelta(hours=HORIZON), ["city", TIME_COL]]
+    newest = recent.groupby("city")[TIME_COL].transform("max")
+    rows = recent.loc[recent[TIME_COL] >= newest - pd.Timedelta(hours=HORIZON), ["city", TIME_COL]]
     naive = NaiveModel().predict(recent)
     parts, models, problems = [], {}, []
     for metric in METRICS:
@@ -112,12 +118,13 @@ def forecast_agent(state: AgentState) -> dict:
 
     made, models, problems = make_forecasts(fresh, now)
     made = to_log_schema(made.assign(run_id=state["run_id"], made_at=now), FORECAST_LEDGER)
+    past, made = made[made["target_time"] <= now], made[made["target_time"] > now]
     try:
         ledger = load_log(FORECAST_LEDGER)
     except Exception as exc:
         # nothing is written then: we could overwrite older forecasts without knowing it
         log.exception("Forecast Agent could not read the ledger")
-        return {"table": table, "forecasts": made, "models": models,
+        return {"table": table, "forecasts": correct(made, find_gaps(fresh, past)), "models": models,
                 "errors": errors + problems + [f"forecast ledger: {type(exc).__name__}: {exc}"]}
 
     keys = ["city", "metric", "feature_time"]
@@ -126,6 +133,8 @@ def forecast_agent(state: AgentState) -> dict:
     append_log(new, FORECAST_LEDGER)
     ledger = pd.concat([f for f in (ledger, new) if not f.empty], ignore_index=True)
     coming = ledger[(ledger["target_time"] > now) & ledger["city"].isin(fresh["city"].unique())]
+    # the ledger comes first: it holds what was really said yesterday. `past` is only for the very first run
+    gaps = find_gaps(fresh, pd.concat([ledger, past], ignore_index=True))
     log.info("Forecast Agent: %d new forecasts, %d cover the next 24 hours", len(new), len(coming))
-    return {"table": table, "ledger": ledger, "forecasts": coming.reset_index(drop=True), "models": models,
-            "errors": errors + problems}
+    return {"table": table, "ledger": ledger, "forecasts": correct(coming.reset_index(drop=True), gaps),
+            "models": models, "memory": {**state["memory"], "gaps": gaps}, "errors": errors + problems}
