@@ -1,4 +1,5 @@
-# Hourly job: fetch current data -> raw feature group -> clean -> features -> feature group.
+# Hourly job 1: fetch current data -> raw feature group -> clean -> features -> feature group.
+# Hourly job 2: the four agents. Forecast -> Alert -> (Weather Report) -> Drift.
 # It only runs on schedule when the repository variable HOURLY_ENABLED is "true"
 # (GitHub -> Settings -> Secrets and variables -> Actions -> Variables). Turn it on AFTER the
 # "Hopsworks round-trip check" workflow passes and after you backfilled history with --save-store.
@@ -33,5 +34,34 @@ jobs:
           HOPSWORKS_WAIT: "0"
           OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
           AQICN_API_TOKEN: ${{ secrets.AQICN_API_TOKEN }}
+          HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+          HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}
+
+  agents:
+    needs: hourly
+    # also after a failed ingestion: one city without data must not stop the alerts of the other one
+    if: ${{ !cancelled() && needs.hourly.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write      # the Drift Agent starts the training workflow
+      issues: write       # the Drift Agent opens an issue for the team
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt "hopsworks==5.2.*" deltalake confluent-kafka
+      - name: Run the agents
+        run: python -m scripts.run_agents --wait 8
+        env:
+          STORAGE_BACKEND: hopsworks
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
           HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
           HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}

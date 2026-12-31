@@ -1,5 +1,6 @@
 """Tests for the split, the metrics and the models. Small synthetic data, no internet."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -366,6 +367,34 @@ def test_registry_on_hopsworks_uses_the_same_rule(monkeypatch):
     assert not save(0.1, versus(1.0, 1.0))["registered"] and not save(0.3, versus(1.1, 1.0))["registered"]
     assert save(0.3, versus(0.9, 1.0))["version"] == 2
     assert versions[-1].training_metrics == {"skill": 0.3}   # NaN is not sent
+
+
+def test_a_new_hopsworks_project_has_no_model_and_gets_its_folder_at_the_first_save(monkeypatch):
+    """First live run: the project had no "Models" dataset, so every metric reported an error."""
+    created = []
+
+    class Project:
+        def get_model_registry(self):
+            if not created:
+                raise RuntimeError("No Models dataset exists in project x, Please enable the Serving service")
+            return "registry"
+
+        def get_dataset_api(self):
+            return SimpleNamespace(mkdir=created.append)
+
+    monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
+    monkeypatch.setattr(registry, "_project", lambda: Project())
+    registry._model_registry.cache_clear()
+    assert registry.load_champion("uv_index") is None and registry.load_evaluation_copy("uv_index") is None
+    assert created == []                                    # reading never creates anything
+    assert registry._registry_for_saving() == "registry" and created == ["Models"]
+    registry._model_registry.cache_clear()
+
+    def down():
+        raise ConnectionError("no network")
+    monkeypatch.setattr(registry, "_project", down)
+    with pytest.raises(ConnectionError):                    # a real fault is not hidden
+        registry.load_champion("uv_index")
 
 
 class Named(NaiveModel):

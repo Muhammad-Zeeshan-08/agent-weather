@@ -12,6 +12,7 @@ The TRAINING job (daily on GitHub Actions, or by hand):
      An accepted winner is trained again on ALL labelled rows, so it also knows the newest weeks
   6. repeat the comparison on earlier weeks, to see if the result is stable (only for the report)
   7. write reports/model_metrics.json, reports/model_comparison.md and the SHAP plots of the winners
+  8. add one row per metric to the training log in the store (for the Drift Agent and the dashboard)
 
 Usage:
     python -m scripts.run_training_pipeline
@@ -34,8 +35,8 @@ from src.forecasting.evaluation import METRICS, score_predictions, skill, time_s
 from src.forecasting.registry import load_evaluation_copy, save_if_better
 from src.forecasting.statistical import SarimaxModel
 from src.preprocessing.feature_engineering import FEATURE_PATH, HORIZON
-from src.storage.schemas import FEATURES_FG_NAME
-from src.storage.store import _backend, load_features
+from src.storage.schemas import FEATURES_FG_NAME, TRAINING_LOG
+from src.storage.store import _backend, append_log, load_features
 from src.utils.cities import ACTIVE_CITIES
 from src.utils.config import BASE_DIR, TIME_COL
 
@@ -191,6 +192,23 @@ def register_winners(table: pd.DataFrame, scores: dict, winners: dict, fitted: d
             for metric, name in winners.items()}
 
 
+def training_rows(result: dict, trained_at: pd.Timestamp, importance: pd.DataFrame | None = None) -> list[dict]:
+    """The rows for the training log: winner, scores, registry decision and the top SHAP features."""
+    rows = []
+    for metric, name in result["winners"].items():
+        decision, score = result["registry"][metric], result["val"][metric]
+        top = {}
+        if importance is not None:
+            target = METRICS[metric][0].replace("target_", "")
+            best = importance[importance["target"] == target].nlargest(10, "importance")
+            top = dict(zip(best["feature"], best["importance"].astype(float).round(4)))
+        rows.append({"trained_at": trained_at, "metric": metric, "winner": name, "val_rmse": score[name]["rmse"],
+                     "naive_rmse": score["naive"]["rmse"], "skill": score[name]["skill"],
+                     "registered": decision["registered"], "reason": decision["reason"],
+                     "top_features": json.dumps(top)})
+    return rows
+
+
 def comparison_markdown(result: dict) -> str:
     """The tables for the report, written from the numbers so they can never disagree."""
     meta = result["meta"]
@@ -270,10 +288,14 @@ def main() -> None:
     (REPORTS / "model_comparison.md").write_text(text, encoding="utf-8")
     print(text)
 
+    importance = None
     if not args.skip_shap:
         from src.forecasting.shap_explain import explain_winners
         importance = explain_winners(fitted, winners, table, parts, REPORTS / "shap")
         importance.round(5).to_csv(REPORTS / "shap" / "importance.csv", index=False)
+
+    if not args.no_register:
+        append_log(training_rows(result, pd.Timestamp.now(tz="UTC"), importance), TRAINING_LOG)
 
 
 if __name__ == "__main__":

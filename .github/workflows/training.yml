@@ -1,7 +1,7 @@
 # Training job: compare the model families, register the winners that beat the current models.
 # It runs on schedule only when the repository variable TRAINING_ENABLED is "true"
 # (GitHub -> Settings -> Secrets and variables -> Actions -> Variables). "Run workflow" always works.
-# The Drift Agent (Week 3) will start this same workflow through workflow_dispatch.
+# The Drift Agent starts this same workflow through workflow_dispatch.
 name: Training pipeline
 
 on:

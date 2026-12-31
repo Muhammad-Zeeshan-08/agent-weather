@@ -1,0 +1,12 @@
+# Only what the dashboard needs (no PyTorch, no training). Streamlit Community Cloud finds this file
+# because it is in the same folder as app.py.
+streamlit>=1.50,<2
+altair
+pandas>=2.2,<3
+numpy
+pyarrow
+python-dotenv
+hopsworks==5.2.*
+scikit-learn
+deltalake
+confluent-kafka
