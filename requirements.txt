@@ -21,9 +21,10 @@ nbconvert
 # Feature Store + Model Registry (installed in the GitHub Actions workflows, Linux only for now)
 # hopsworks==5.2.*
 
-# Agents (Week 3)
-# langgraph
-# langchain-groq
+# Agents
+langgraph>=1.0,<2
+groq>=1.0,<2
 
-# Dashboard (Week 4)
-# streamlit
+# Dashboard. The deployed app uses the smaller dashboard/requirements.txt
+streamlit>=1.50,<2
+altair
