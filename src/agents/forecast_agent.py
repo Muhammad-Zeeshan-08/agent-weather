@@ -131,6 +131,11 @@ def forecast_agent(state: AgentState) -> dict:
     known = pd.MultiIndex.from_frame(ledger[keys])
     new = made[~pd.MultiIndex.from_frame(made[keys]).isin(known)]
     append_log(new, FORECAST_LEDGER)
+    # no model at all is normal in the first days, but a model that disappeared is a fault
+    lost = [m for m in METRICS if m not in models and not any(p.startswith(f"forecast {m}:") for p in problems)
+            and ledger.loc[ledger["metric"] == m, "model"].ne("naive").any()]
+    if lost:
+        problems.append(f"forecast: the registered model is gone for {', '.join(lost)}")
     ledger = pd.concat([f for f in (ledger, new) if not f.empty], ignore_index=True)
     coming = ledger[(ledger["target_time"] > now) & ledger["city"].isin(fresh["city"].unique())]
     # the ledger comes first: it holds what was really said yesterday. `past` is only for the very first run

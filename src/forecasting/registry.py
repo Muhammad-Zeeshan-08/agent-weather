@@ -71,7 +71,7 @@ def _local_newest(metric: str) -> Path | None:
 
 # ---------------------------------------------------------------- hopsworks backend
 @lru_cache(maxsize=1)
-def _model_registry():
+def _project():
     import os
 
     import hopsworks
@@ -79,12 +79,38 @@ def _model_registry():
     key = os.getenv("HOPSWORKS_API_KEY")
     if not key:
         raise RuntimeError("HOPSWORKS_API_KEY is not set")
-    project = hopsworks.login(api_key_value=key, project=os.getenv("HOPSWORKS_PROJECT_NAME") or None)
-    return project.get_model_registry()
+    return hopsworks.login(api_key_value=key, project=os.getenv("HOPSWORKS_PROJECT_NAME") or None)
+
+
+@lru_cache(maxsize=1)
+def _model_registry():
+    return _project().get_model_registry()
+
+
+def _is_missing(exc: Exception) -> bool:
+    """A new Hopsworks project has no folder "Models", and get_model_registry() raises an error then."""
+    return "No Models dataset exists" in str(exc)
+
+
+def _registry_for_saving():
+    """The registry. In a new project the folder "Models" is created first."""
+    try:
+        return _model_registry()
+    except Exception as exc:
+        if not _is_missing(exc):
+            raise
+        log.warning("The project has no Models dataset yet, creating it")
+        _project().get_dataset_api().mkdir("Models")
+        return _model_registry()
 
 
 def _hopsworks_newest(metric: str):
-    models = _model_registry().get_models(registry_name(metric)) or []
+    try:
+        models = _model_registry().get_models(registry_name(metric)) or []
+    except Exception as exc:
+        if not _is_missing(exc):
+            raise
+        return None             # nothing was ever registered
     return max(models, key=lambda m: m.version, default=None)
 
 
@@ -152,7 +178,7 @@ def _register(metric: str, model, evaluation_copy, info: dict) -> int:
     if _backend() == "hopsworks":
         numbers = {k: float(v) for k, v in info.items()
                    if isinstance(v, (int, float)) and math.isfinite(v)}
-        entry = _model_registry().python.create_model(
+        entry = _registry_for_saving().python.create_model(
             name=registry_name(metric), metrics=numbers,
             description=f"{info['model']} for {metric}, 24 h ahead")
         with tempfile.TemporaryDirectory() as tmp:
