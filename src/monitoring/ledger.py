@@ -43,4 +43,4 @@ def load_memory() -> tuple[dict, bool]:
 
 def save_memory(run_id: str, now: pd.Timestamp, memory: dict, errors: list[str]) -> None:
     append_log([{"run_id": run_id, "saved_at": now, "errors": "; ".join(errors),
-                 "state_json": json.dumps(memory, default=str)}], LEDGER_STATE)
+                 "state_json": json.dumps(memory, default=str)}], LEDGER_STATE, wait=True)    # without it the next run forgets

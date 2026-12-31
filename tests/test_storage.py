@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+
 import pandas as pd
 import pytest
 
+import src.monitoring.ledger as ledger
 import src.storage.store as store
+from src.storage.schemas import LEDGER_STATE
 from src.storage.store import TIME_COL, load_features, save_features
 
 
@@ -97,3 +101,37 @@ def test_demo_block_does_not_touch_the_real_store_file():
                    capture_output=True, timeout=120)
     after = real.stat().st_mtime if real.exists() else None
     assert before == after
+
+class _Group:
+    """A Hopsworks feature group whose first insert was never written to the table."""
+    def __init__(self, error):
+        self.error, self.options = error, None
+
+    def read(self):
+        raise RuntimeError(self.error)
+
+    def insert(self, df, write_options):
+        self.options = write_options
+
+
+def _use_group(monkeypatch, group):
+    fs = SimpleNamespace(get_feature_group=lambda **kw: group, get_or_create_feature_group=lambda **kw: group)
+    monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
+    monkeypatch.setattr(store, "_feature_store", lambda: fs)
+
+
+def test_a_created_but_empty_log_table_counts_as_empty_and_the_memory_is_saved_again(monkeypatch):
+    """Live run of 31 December: the state could never be read, so it was never saved again."""
+    group = _Group("No hudi properties found for featuregroup: ledger_state_1")
+    _use_group(monkeypatch, group)
+    memory, reliable = ledger.load_memory()
+    assert reliable and memory == ledger.EMPTY_MEMORY
+    ledger.save_memory("r1", pd.Timestamp("2026-12-31", tz="UTC"), memory, [])
+    assert group.options == {"wait_for_job": True}
+
+
+def test_a_store_that_is_down_is_still_an_error(monkeypatch):
+    _use_group(monkeypatch, _Group("connection refused"))
+    with pytest.raises(RuntimeError):
+        store.load_log(LEDGER_STATE)
+    assert ledger.load_memory()[1] is False

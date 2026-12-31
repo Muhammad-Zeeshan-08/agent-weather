@@ -37,7 +37,7 @@ The full story with results, problems and limits: **[reports/final_report.md](re
 | Refill of missed hours | Done, tested offline. The live run had no missing hours |
 | EDA for all metrics | Done: `notebooks/01`-`03`, plots in `reports/eda` |
 | Models: naive, SARIMAX, Ridge, RandomForest, LSTM; registry; SHAP | Done and tested locally: `reports/model_comparison.md`. First live training run is open |
-| Four agents in one LangGraph graph, ledger, call log, drift log | First live run on 31 December 2026: forecasts (naive, no model registered yet), alerts, report and logs on Hopsworks worked, 4 of 4 Groq answers used. The job was red because the project had no Models dataset; fixed, the next run is open |
+| Four agents in one LangGraph graph, ledger, call log, drift log | First live run on 31 December 2026: forecasts (naive, no model registered yet), alerts, report and logs on Hopsworks worked, 4 of 4 Groq answers used. The job was red because the project had no Models dataset; fixed. The second run was green, but the saved state was missing, so the agents started without memory; fixed, the next run is open |
 | Drift starts the training workflow | Done, tested offline |
 | Dashboard | Done, runs locally. Deployment is open |
 

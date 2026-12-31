@@ -54,7 +54,9 @@ def run(now: pd.Timestamp | None = None, force_report: bool = False, client=None
     llm = LanguageModel(run_id, client)
     memory, memory_ok = load_memory()
     state = build_graph(llm).invoke({"run_id": run_id, "now": now, "force_report": force_report,
-                                     "memory": memory, "memory_ok": memory_ok, "errors": []})
+                                     "memory": memory, "memory_ok": memory_ok,
+                                     # a green run must mean that the agents remember
+                                     "errors": [] if memory_ok else ["memory: the saved state could not be read"]})
     append_log(llm.calls, AGENT_CALLS)
     if memory_ok:
         save_memory(run_id, now, state["memory"], state["errors"])
