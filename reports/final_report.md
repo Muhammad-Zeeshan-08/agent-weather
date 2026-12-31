@@ -134,8 +134,9 @@ about the forecasts 24 hours ahead and did not change.
 ### LLM failures
 
 The fallback chain is tested with a fake API: timeouts, invalid JSON, missing texts, invented numbers, missing key.
-**There are no live numbers yet**, because the agents have not run with a real Groq key. After some days of live runs the
-failure rate and latency can be read on the dashboard under "Behind the forecast".
+**First live run (31 December 2026):** 4 calls, 4 answers used. One run is too small for a failure rate. It also showed two holes in the
+check: the model wrote numbers as words ("eighty-eight"), which the digit check does not see, and it invented "clear skies" although we have
+no cloud data. Both are rejected now.
 
 ## 6. Issues and fixes
 
@@ -149,6 +150,7 @@ failure rate and latency can be read on the dashboard under "Behind the forecast
 | Drift would start a new training every hour | At most one training per 12 hours, and none right after the daily one |
 | A forecast could be overwritten by a later one, which would make the errors look better | Rows in the ledger never change |
 | The forecast for the next hour was made from the data of yesterday, so the line jumped at "now" | Correct the next hours with the newest measurement (`near_term.py`) |
+| First live run: a new Hopsworks project has no "Models" dataset, so all eight metrics reported an error | An empty registry means "no model yet"; the first training creates the dataset |
 | An alert kept its old text while the forecast had already changed, so one page showed two different numbers | The text is renewed when its numbers no longer fit |
 
 ## 7. What is verified and what is not
