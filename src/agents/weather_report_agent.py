@@ -119,7 +119,8 @@ def make_weather_report_agent(llm: LanguageModel):
                   f"{facts}\n\n"
                   "Rules: first line = a headline without markdown. Then 2 or 3 paragraphs, 100 to 180 words in total, plain "
                   "English. Start with what matters most to people. Mention every city and every active alert. Do not "
-                  "add numbers, places or events that are not in the facts, and do not guess the reasons.")
+                  "add numbers, places or events that are not in the facts, and do not guess the reasons. Write all "
+                  "numbers as digits, for example 88. We do not know the clouds, so do not write about clear, sunny or cloudy skies.")
 
         def check(text: str) -> str:
             words = len(text.split())

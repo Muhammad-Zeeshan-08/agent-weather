@@ -48,7 +48,7 @@ def write_texts(hazard: dict, llm: LanguageModel) -> tuple[dict[str, str], str]:
               f"{facts}\n\n"
               "Write one alert for each group: public (everyone), sensitive (children, older people, people who are "
               "ill) and outdoor (outdoor workers). Each alert has 2 short sentences in plain English: what is "
-              "coming and when, then what to do. Do not add numbers, places or times that are not in the facts.\n"
+              "coming and when, then what to do. Write numbers as digits. Do not add numbers, places or times that are not in the facts.\n"
               'Answer with JSON only: {"public": "...", "sensitive": "...", "outdoor": "..."}')
 
     def check(answer: str) -> dict[str, str]:

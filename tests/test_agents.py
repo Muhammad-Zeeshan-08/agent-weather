@@ -277,6 +277,27 @@ def test_an_alert_text_stays_only_while_its_numbers_fit(change, fits):
     assert still_fits(old, hazard(**change), NOW) is fits
 
 
+@pytest.mark.parametrize("text", ["The index reaches one hundred sixty-five.", "Fourteen percent humidity.", "Clear skies in Karachi.",
+                                  "A sunny day with 88 AQI."])
+def test_number_words_and_invented_skies_are_rejected(text):
+    """All of this passed the digit check in the first live run with Groq."""
+    with pytest.raises(ValueError, match="words that are not in the facts"):
+        check_numbers(text, "AQI 88, humidity 14%, AQI 165")
+
+
+def test_normal_words_pass_the_check():
+    check_numbers("Both cities stay dry. One mask per person, AQI 88. Often windy.", "AQI 88")
+
+
+def test_a_model_that_disappears_is_an_error_but_no_model_at_all_is_not(agents):
+    save_history()
+    assert run_agents.run(NOW)["errors"] == []
+    ledger = store.load_log(FORECAST_LEDGER)
+    ledger["model"] = ledger["model"].where(ledger["metric"] != "uv_index", "ridge")
+    agents.setattr(fa, "load_log", lambda name: ledger)
+    assert run_agents.run(NOW + pd.Timedelta(minutes=5))["errors"] == ["forecast: the registered model is gone for uv_index"]
+
+
 def test_a_broken_model_is_replaced_by_naive_and_reported(agents):
     class Broken:
         def predict(self, table):

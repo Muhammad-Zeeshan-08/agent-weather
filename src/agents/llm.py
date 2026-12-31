@@ -91,8 +91,18 @@ def numbers_in(text: str) -> set[float]:
     return {float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)}
 
 
+# "eighty-eight" would walk past a check that only knows digits. Small words like "one" or "two" are normal English
+NUMBER_WORDS = re.compile(r"\b(ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred)\b", re.I)
+# we have no cloud data, so nobody may promise sunshine
+SKY_WORDS = re.compile(r"\b(clear (?:skies|sky)|sunny|sunshine|cloud\w*|overcast|thunder\w*|snow\w*)\b", re.I)
+
+
 def check_numbers(text: str, facts: str) -> None:
-    """Reject a text with numbers that do not appear in the facts. Rounding to a whole number is fine."""
+    """Reject a text with numbers or sky words that do not appear in the facts. Rounding to a whole number is fine."""
+    words = {w.lower() for pattern in (NUMBER_WORDS, SKY_WORDS) for w in pattern.findall(text)}
+    unknown = sorted(w for w in words if w not in facts.lower())
+    if unknown:
+        raise ValueError(f"words that are not in the facts: {unknown}")
     known = numbers_in(facts)
     known |= {float(round(n)) for n in known} | {24.0}
     invented = numbers_in(text) - known
