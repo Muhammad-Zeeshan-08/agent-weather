@@ -72,7 +72,7 @@ What I learned from this table:
 - One good week proves little. AQI looks great in the newest week and was much worse than naive two weeks earlier.
 - The rain gain is mostly a weak baseline. R2 is near 0 and there were only 126 rainy hours.
 
-SHAP explains the winner of each metric (`reports/shap`, dashboard page "Models"). For AQI the strongest inputs are the current AQI,
+SHAP explains the winner of each metric (`reports/shap`, dashboard, "Behind the forecast"). For AQI the strongest inputs are the current AQI,
 the city and PM2.5.
 
 ## 5. Agents
@@ -104,6 +104,23 @@ applied to the observed values.
 - Heat, strong sun, strong wind and heavy rain did not happen in these four weeks. Their rules are tested only with
   made-up values, not with real cases.
 
+### Next hours
+
+A forecast that was made 24 hours ago does not know today's weather. On 31 December the page showed a measured AQI of 88 in Karachi
+and then a forecast of 68 for the next hour. Now the difference between the newest measurement and its forecast is added to the
+next hours and fades out (AQI after 24 hours, humidity 16, temperature and wind speed 12). Same four weeks, asked every hour:
+
+| Metric | Error 1 to 3 h ahead, before | after | 4 to 12 h, before | after |
+|---|---|---|---|---|
+| AQI | 22.2 | 4.3 | 22.1 | 12.8 |
+| Humidity (%) | 8.1 | 3.5 | 8.1 | 6.9 |
+| Temperature (°C) | 0.94 | 0.47 | 0.95 | 0.86 |
+| Wind speed (m/s) | 0.55 | 0.38 | 0.55 | 0.54 |
+
+Alerts for the next 6 hours, unhealthy air: precision 87 % to 98 %, recall 92 % to 97 %. Very dry air: recall 11 % to 62 %, but precision
+100 % to 66 %. The fading times were chosen with the same weeks, so new weeks can be a little worse. The table in the section above is
+about the forecasts 24 hours ahead and did not change.
+
 ### Drift detection
 
 - **The textbook PSI limit of 0.25 does not work here.** With a model that is one day old, 71 % of the checks would have been "drift". One
@@ -118,7 +135,7 @@ applied to the observed values.
 
 The fallback chain is tested with a fake API: timeouts, invalid JSON, missing texts, invented numbers, missing key.
 **There are no live numbers yet**, because the agents have not run with a real Groq key. After some days of live runs the
-failure rate and latency can be read on the dashboard page "Agent activity".
+failure rate and latency can be read on the dashboard under "Behind the forecast".
 
 ## 6. Issues and fixes
 
@@ -131,6 +148,8 @@ failure rate and latency can be read on the dashboard page "Agent activity".
 | Lahore would get the same smog alert 24 times a day | An alert is new only once in 24 h, or when it gets worse |
 | Drift would start a new training every hour | At most one training per 12 hours, and none right after the daily one |
 | A forecast could be overwritten by a later one, which would make the errors look better | Rows in the ledger never change |
+| The forecast for the next hour was made from the data of yesterday, so the line jumped at "now" | Correct the next hours with the newest measurement (`near_term.py`) |
+| An alert kept its old text while the forecast had already changed, so one page showed two different numbers | The text is renewed when its numbers no longer fit |
 
 ## 7. What is verified and what is not
 

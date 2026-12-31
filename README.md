@@ -4,8 +4,9 @@ Agentic multi-metric weather and air-quality forecasting system (24 h ahead) for
 Built during the 10Pearls SHINE Internship, Cohort 10.
 
 ![Dashboard](reports/dashboard/forecast.png)
+![Dashboard in Urdu](reports/dashboard/urdu.png)
 
-*Dashboard with a replay of saved data (17 December 2026).*
+*The weather page with a replay of saved data (17 December 2026). It speaks English and Urdu. The technical part (agents, EDA, SHAP, drift) is one click away under "Behind the forecast".*
 
 ## How it works
 
@@ -88,6 +89,7 @@ including the choice of the winner, with all dates moved back by 1, 2 and 3 week
 - **Hopsworks on Windows:** Login works, but a Windows Application Control policy blocks a native DLL needed by `get_feature_store()`. Local development uses Parquet; Hopsworks is used from Linux on GitHub Actions.
 - **Hopsworks is slow to show new rows.** The round-trip check failed several times on 17 December 2026 and passed on 31 December, but the update was visible only at the 6th of 8 tries. The agents therefore wait up to 8 minutes for the newest hour.
 - **Alerts miss some hazards.** In a replay of 4 weeks the AQI alerts found 96 % of the bad days, but only 62 % of the cold and 12 % of the very dry days were announced. See `reports/agent_performance.md`.
+- **Forecasts are made 24 hours ahead, so the near hours know nothing about today.** They are corrected with the newest measurement (`src/forecasting/near_term.py`). In the replay the AQI error 1 to 3 hours ahead fell from 22 to 4 points; after 12 hours the effect is small. The ledger keeps the uncorrected values. For very dry air the correction finds more cases (recall 11 % to 62 %) but gives more false alarms (precision 100 % to 66 %).
 - **Drift detection is slow.** It compares whole weeks, so a broken sensor is found after 5 to 7 days or not at all.
 
 ## Setup
