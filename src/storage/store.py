@@ -14,6 +14,7 @@ Which backend is used is chosen with the STORAGE_BACKEND environment variable:
 from src.storage.schemas import LOG_TABLES, to_log_schema
 import logging
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -189,11 +190,30 @@ def load_features(fg_name: str = DEFAULT_FG_NAME) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- log tables
+# Our Hopsworks project has 6 CPUs, so only a few jobs fit at the same time. A job that finds no free CPU fails at
+# once ("exceeded quota"). The other jobs of a run need about 2 minutes each, so a quick retry would fail as well.
+SAVE_WAITS = (60, 120, 240)   # seconds before the 2nd, 3rd and 4th try
+
+
+def _insert_and_wait(fg, df: pd.DataFrame, name: str) -> None:
+    """Insert and stay until the job has written the rows. Sending the same rows again is safe: the keys are equal."""
+    for attempt, wait in enumerate((*SAVE_WAITS, None), start=1):
+        try:
+            fg.insert(df, write_options={"wait_for_job": True})
+            return
+        except Exception as exc:
+            if wait is None:
+                raise
+            log.warning("Saving '%s' failed (try %d/%d, %s: %s). Next try in %d s", name, attempt,
+                        len(SAVE_WAITS) + 1, type(exc).__name__, exc, wait)
+            time.sleep(wait)
+
+
 def append_log(rows, name: str, wait: bool = False) -> int:
     """Add rows to a log table. A row with the same keys as a stored row replaces it. Returns the row count.
 
     Hopsworks takes the rows at once, but a job writes them to the table later. wait=True stays until this job is
-    done and raises an error if it fails."""
+    done, tries again if it fails, and raises an error if no try worked."""
     table = LOG_TABLES[name]
     df = to_log_schema(rows, name).drop_duplicates(table["keys"], keep="last")
     if df.empty:
@@ -202,7 +222,10 @@ def append_log(rows, name: str, wait: bool = False) -> int:
         fg = _feature_store().get_or_create_feature_group(
             name=name, version=1, primary_key=table["keys"], event_time=table["time"],
             description="AgentWeather log table", online_enabled=False, time_travel_format="HUDI")
-        fg.insert(df, write_options={"wait_for_job": wait})
+        if wait:
+            _insert_and_wait(fg, df, name)
+        else:
+            fg.insert(df, write_options={"wait_for_job": False})
         log.info("Saved %d rows to Hopsworks log '%s'", len(df), name)
         return len(df)
 
