@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 LOOKBACK_HOURS = 96   # 24 (lag) + 24 (rolling) + 24 (target) + margin
 KEYS = ["city", TIME_COL]
 # Open-Meteo sometimes does not answer the first tries. 4 tries x 30 s + pauses of 5, 10 and 20 s = 155 s per source.
-# At worst (2 cities x 3 sources, all dead) this takes 16 minutes, and the workflow is stopped after 25. The refill
+# At worst (2 cities x 3 sources, all dead) this takes 16 minutes, and the workflow is stopped after 45. The refill
 # must stay below that limit, because the new hour is saved after it.
 REFILL_REQUEST = {"retries": 4, "timeout": 30, "wait": 5}
 MAX_AGE_HOURS = 2     # a city whose newest raw row or forecast row is older than this counts as failed

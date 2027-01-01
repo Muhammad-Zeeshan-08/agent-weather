@@ -128,8 +128,10 @@ def _save_hopsworks(df: pd.DataFrame, fg_name: str) -> None:
         online_enabled=False,
         time_travel_format="HUDI",
     )
-    wait = os.getenv("HOPSWORKS_WAIT", "0") == "1"
-    fg.insert(df, write_options={"wait_for_job": wait})
+    if os.getenv("HOPSWORKS_WAIT", "0") == "1":       # stay until the rows are stored, so the next step can read them
+        _insert_and_wait(fg, df, fg_name)
+    else:
+        fg.insert(df, write_options={"wait_for_job": False})
     log.info("Saved %d rows to Hopsworks feature group '%s'", len(df), fg_name)
 
 
