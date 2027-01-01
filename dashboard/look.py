@@ -18,6 +18,8 @@ AIR = {"good": "#b4e3a0", "moderate": "#ffe27a", "sensitive": "#ffbe78", "unheal
        "hazardous": "#cf9fae"}
 LEVEL = {1: "#ffe27a", 2: "#ffbe78", 3: "#ff9f97", 4: "#d9b0ea"}
 
+GO_OUT = {None: "#d5d9ea", 0: "#b4e3a0", **LEVEL}      # answer to "Is it safe to go outside?"
+
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Lexend:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;700&family=Righteous&display=swap');
@@ -33,6 +35,9 @@ html {font-size: SIZEpx}
 [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {background: #17216b}
 [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) p {color: #ffe14a}
 [data-testid="stRadio"] [role="radiogroup"] label:has(input:focus-visible) {outline: 3px solid #ee7a2b; outline-offset: 2px}
+
+[data-testid="stCaptionContainer"] {color: #3d456f !important; opacity: 1 !important}
+[data-testid="stCheckbox"] label p {white-space: normal !important; overflow: visible !important; text-overflow: clip !important}
 
 .aw, .aw div, .aw span, .aw b, .aw strong {font-family: 'Lexend', 'Segoe UI', sans-serif}
 .aw {color: #14183a; line-height: 1.5}
@@ -65,6 +70,11 @@ html {font-size: SIZEpx}
 
 .title {display: flex; margin: 2rem 0 .8rem}
 .title h2 {background: #17216b; color: #ffe14a; font-size: 1.3rem; font-weight: 700; padding: .35rem 1.1rem; margin: 0; border-inline-end: 10px solid #ee7a2b}
+.go {background: #fff; border: 1px solid #c3cae6; border-inline-start: 14px solid; border-radius: 6px; padding: .9rem 1.2rem; margin-bottom: 1rem}
+.aw .go h2 {font-size: 1.1rem; font-weight: 600; color: #3d456f; margin: 0; padding: 0}
+.go .a {display: inline-block; font-size: 1.8rem; font-weight: 700; line-height: 1.3; border-radius: 4px; padding: .1rem .7rem; margin: .3rem 0 .5rem}
+.aw[dir=rtl] .go .a {line-height: 2}
+.go p {margin: 0 0 .25rem; max-width: 80ch}
 .cards {display: grid; gap: .8rem; grid-template-columns: repeat(auto-fit, minmax(10.4rem, 1fr))}
 .card {background: #fff; border: 1px solid #c3cae6; border-radius: 6px; padding: .9rem 1rem}
 .card .q {color: #3d456f}
@@ -147,6 +157,14 @@ def tv(place: str, sky: str, icon: str, big: str, note: str, rows: list[tuple[st
             f"<div class='body'><div><div class='place'>{escape(place)}</div><div class='big'>{picture(icon, 6)}<b><bdi>{escape(big)}</bdi></b></div>"
             f"<div class='sky'>{escape(sky)}</div><div class='soft'>{escape(note)}</div></div><div>{lines}</div></div>"
             f"<div class='bar'>{bar}</div></div></div>")
+
+
+def go_out(question: str, level: int | None, answer: str, lines: list[str]) -> str:
+    """The first thing on the page. The last line is the small print."""
+    colour = GO_OUT[level]
+    text = "".join(f"<p>{escape(line)}</p>" for line in lines[:-1])
+    return (f"<div class='go' style='border-inline-start-color:{colour}'><h2>{escape(question)}</h2>"
+            f"<div class='a' style='background:{colour}'>{escape(answer)}</div>{text}<p class='small'>{escape(lines[-1])}</p></div>")
 
 
 def card(icon: str, question: str, answer: str, why: str) -> str:

@@ -30,7 +30,7 @@ except FileNotFoundError:                   # no secrets file on my own computer
     pass
 
 from dashboard import charts, data, look, words    # noqa: E402  (needs the path and the settings from above)
-from src.agents.hazards import RULES                # noqa: E402
+from src.agents.hazards import RULES, find_hazards                # noqa: E402
 from src.agents.state import local_time      # noqa: E402
 from src.agents.weather_report_agent import city_facts  # noqa: E402
 from src.utils.cities import ACTIVE_CITIES, get_city    # noqa: E402
@@ -109,6 +109,15 @@ def tv_screen(tables: dict, hours: pd.DataFrame, facts: dict, city: str, now: pd
                  rows, f"{t['coming']}: {bar}", f"{words.ltr(f'{local_time(now):%d %b %Y}')}{comma}{words.when(now, now, lang)}"), lang)
 
 
+def hazards_ahead(coming: pd.DataFrame, alerts: list[dict], city: str) -> list[dict]:
+    """The dangers in the numbers on this page (fixed rules) and the alerts of the last run. The same danger counts once."""
+    found = {}
+    for h in find_hazards(coming[coming["city"] == city]) + alerts:
+        if h["hazard"] not in found or h["level"] > found[h["hazard"]]["level"]:
+            found[h["hazard"]] = h
+    return list(found.values())
+
+
 def alert_cards(alerts: list[dict], now: pd.Timestamp, lang: str) -> None:
     t = words.TEXT[lang]
     html(look.title(t["alerts"]), lang)
@@ -175,11 +184,16 @@ def weather_page(tables: dict, city: str, now: pd.Timestamp, lang: str) -> None:
         st.info(t["empty"])
         return
     made = tables["ledger"]["made_at"].max()
-    if now - made > pd.Timedelta(hours=8):
+    late = now - made > pd.Timedelta(hours=8)
+    alerts = [a for a in data.active_alerts(tables["state"], now) if a["city"] == city]
+    level, answer, lines = words.go_out(hours[METRICS], hazards_ahead(coming, alerts, city), late, now, lang)
+    html(look.go_out(t["go_out"], level, answer, lines), lang)
+    if late:
         st.warning(t["late"].format(time=words.when(made, now, lang)), icon="⏰")
 
     tv_screen(tables, hours, city_facts(coming, city), city, now, lang)
-    alert_cards([a for a in data.active_alerts(tables["state"], now) if a["city"] == city], now, lang)
+    if alerts or level == 0:                # "no danger is expected" must never contradict the answer at the top
+        alert_cards(alerts, now, lang)
 
     cards = [look.card(*need) for need in words.needs(hours, lang, now)]
     clean = words.cleanest_hours(hours)
