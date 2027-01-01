@@ -5,7 +5,7 @@ import pytest
 
 import src.monitoring.ledger as ledger
 import src.storage.store as store
-from src.storage.schemas import LEDGER_STATE
+from src.storage.schemas import AGENT_CALLS, ALERTS_LOG, LEDGER_STATE, LOG_TABLES, REPORTS_LOG
 from src.storage.store import TIME_COL, load_features, save_features
 
 
@@ -177,3 +177,95 @@ def test_other_logs_do_not_wait_for_their_job(monkeypatch):
     _use_group(monkeypatch, group)
     store.append_log([{"run_id": "r1", "saved_at": pd.Timestamp("2027-01-01", tz="UTC")}], LEDGER_STATE)
     assert group.options == {"wait_for_job": False}
+
+
+class _Hopsworks:
+    """Log tables whose jobs can fail. script[name] = what happens to each insert: "ok", "refused", "lost", "late" or "half".
+    half = only the first row is written, refused = no free CPU, lost = the job is green but nothing was written, late = refused, but the rows arrive later."""
+    def __init__(self, **script):
+        self.script, self.rows, self.sent, self.running = script, {}, [], 0
+
+    def get_or_create_feature_group(self, name, **kw):
+        self.rows.setdefault(name, [])
+        return SimpleNamespace(insert=lambda df, write_options: self._insert(name, df, write_options))
+
+    def get_feature_group(self, name, **kw):
+        rows = self.rows.get(name)
+        return None if rows is None else SimpleNamespace(read=lambda: pd.concat(rows) if rows else pd.DataFrame())
+
+    def _insert(self, name, df, write_options):
+        assert write_options == {"wait_for_job": True}         # one job at a time
+        self.sent.append((name, len(df)))
+        script = self.script.get(name.removeprefix("agentweather_"), [])
+        step = script.pop(0) if len(script) > 1 else script[0] if script else "ok"
+        if step in ("ok", "late"):
+            self.rows[name].append(df)
+        if step == "half":
+            self.rows[name].append(df.head(1))
+        if step in ("refused", "late"):
+            raise RuntimeError("exceeded quota: requests.cpu=6")
+
+
+@pytest.fixture
+def hopsworks(monkeypatch):
+    def use(**script):
+        fake, fake.pauses = _Hopsworks(**script), []
+        monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
+        monkeypatch.setattr(store, "_feature_store", lambda: fake)
+        monkeypatch.setattr(store.time, "sleep", fake.pauses.append)
+        store.hold_logs()
+        for name, key in ((ALERTS_LOG, "alert_id"), (REPORTS_LOG, "run_id"), (AGENT_CALLS, "call_id")):
+            store.append_log([{key: f"{name}-{i}", LOG_TABLES[name]["time"]: pd.Timestamp("2027-01-01", tz="UTC")}
+                              for i in range(2)], name)
+        assert not fake.sent                                   # nothing starts while the agents work
+        return fake
+    yield use
+    monkeypatch.setattr(store, "_held", None)
+
+
+def test_all_logs_are_saved_one_after_the_other(hopsworks):
+    fake = hopsworks()
+    assert store.save_held_logs() == [] and fake.pauses == []
+    assert fake.sent == [(ALERTS_LOG, 2), (REPORTS_LOG, 2), (AGENT_CALLS, 2)]
+    store.append_log([{"alert_id": "x"}], ALERTS_LOG, wait=True)        # holding is over, this one is saved at once
+    assert fake.sent[-1] == (ALERTS_LOG, 1)
+
+
+def test_only_the_refused_log_is_sent_again(hopsworks):
+    fake = hopsworks(agent_calls=["refused", "refused", "ok"])
+    assert store.save_held_logs() == []
+    assert fake.sent == [(ALERTS_LOG, 2), (REPORTS_LOG, 2)] + [(AGENT_CALLS, 2)] * 3 and fake.pauses == [60, 120]
+    assert len(store.load_log(AGENT_CALLS)) == 2
+
+
+def test_a_green_job_that_wrote_nothing_is_noticed(hopsworks):
+    fake = hopsworks(weather_reports=["lost", "ok"])
+    assert store.save_held_logs() == []
+    assert fake.sent.count((REPORTS_LOG, 2)) == 2 and len(store.load_log(REPORTS_LOG)) == 2
+
+
+def test_only_the_missing_row_is_sent_again(hopsworks):
+    fake = hopsworks(agent_calls=["half", "ok"])
+    assert store.save_held_logs() == []
+    assert [n for log, n in fake.sent if log == AGENT_CALLS] == [2, 1] and len(store.load_log(AGENT_CALLS)) == 2
+
+
+def test_rows_that_arrived_after_all_are_not_sent_twice(hopsworks):
+    fake = hopsworks(alerts=["late", "ok"])
+    assert store.save_held_logs() == []
+    assert fake.sent.count((ALERTS_LOG, 2)) == 1
+
+
+def test_a_row_that_was_written_twice_is_read_once(hopsworks):
+    fake = hopsworks()
+    store.save_held_logs()
+    fake.rows[AGENT_CALLS] *= 2
+    assert len(store.load_log(AGENT_CALLS)) == 2
+
+
+def test_a_log_that_can_never_be_saved_is_reported_and_the_others_are_complete(hopsworks):
+    fake = hopsworks(agent_calls=["refused"])
+    problems = store.save_held_logs()
+    assert len(problems) == 1 and "agent_calls: 2 rows" in problems[0] and "exceeded quota" in problems[0]
+    assert fake.sent.count((AGENT_CALLS, 2)) == 4 and fake.pauses == [60, 120, 240]
+    assert len(store.load_log(ALERTS_LOG)) == len(store.load_log(REPORTS_LOG)) == 2

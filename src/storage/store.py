@@ -4,6 +4,7 @@ Making a Feature Store (FS) Gateway: One place that knows WHERE features are sav
     load_features()        -> returns a DataFrame (sorted by city and time)
     append_log(rows, name) -> adds rows to one of the log tables in schemas.LOG_TABLES
     load_log(name)         -> all rows of that log table, oldest first
+    hold_logs(), save_held_logs() -> collect the log rows of one run, then save and check them one table after the other
 
 Which backend is used is chosen with the STORAGE_BACKEND environment variable:
 
@@ -209,6 +210,66 @@ def _insert_and_wait(fg, df: pd.DataFrame, name: str) -> None:
             time.sleep(wait)
 
 
+def _log_group(name: str):
+    table = LOG_TABLES[name]
+    return _feature_store().get_or_create_feature_group(
+        name=name, version=1, primary_key=table["keys"], event_time=table["time"],
+        description="AgentWeather log table", online_enabled=False, time_travel_format="HUDI")
+
+
+# Every insert starts a Hopsworks job with its own CPUs. Five logs in one minute used all 6 CPUs, the next job was refused,
+# and nobody noticed. So the agents only hand in their rows, and at the end of the run one job works at a time.
+CHECKS, CHECK_PAUSE = 4, 15       # new rows can need a moment until they are readable: look 4 times, every 15 s
+_held: dict[str, pd.DataFrame] | None = None      # None = append_log() saves at once
+
+
+def hold_logs() -> None:
+    """From now on append_log() only collects the rows for Hopsworks. save_held_logs() must follow."""
+    global _held
+    _held = {}
+
+
+def _not_stored(df: pd.DataFrame, name: str, checks: int = 1) -> pd.DataFrame:
+    """The rows of `df` whose keys cannot be read back from the table."""
+    keys = LOG_TABLES[name]["keys"]
+    for check in range(1, checks + 1):
+        stored = pd.MultiIndex.from_frame(load_log(name)[keys])
+        rest = df[~pd.MultiIndex.from_frame(df[keys]).isin(stored)]
+        if rest.empty or check == checks:
+            return rest
+        time.sleep(CHECK_PAUSE)
+
+
+def save_held_logs() -> list[str]:
+    """Save the collected rows, one table after the other, and read them back. Only rows that are still missing are sent
+    again, after the pauses of SAVE_WAITS. Returns one error text per log that is not complete in the end."""
+    global _held
+    waiting, _held = _held or {}, None
+    reasons = {}
+    for pause in (0, *SAVE_WAITS):
+        if not waiting:
+            break
+        if pause:
+            log.warning("Logs not complete: %s. Next try in %d s", reasons, pause)
+            time.sleep(pause)
+        for name in list(waiting):
+            try:
+                if pause:                 # the rows of the last try may have arrived in the meantime
+                    waiting[name] = _not_stored(waiting[name], name)
+                if not waiting[name].empty:
+                    _log_group(name).insert(waiting[name], write_options={"wait_for_job": True})
+                    waiting[name] = _not_stored(waiting[name], name, CHECKS)
+            except Exception as exc:
+                reasons[name] = f"{type(exc).__name__}: {exc}"
+                continue
+            if waiting[name].empty:
+                del waiting[name]
+                log.info("Log '%s' is complete in Hopsworks", name)
+            else:
+                reasons[name] = "the job finished, but the rows cannot be read"
+    return [f"log {name}: {len(df)} rows are not confirmed in Hopsworks ({reasons[name]})" for name, df in waiting.items()]
+
+
 def append_log(rows, name: str, wait: bool = False) -> int:
     """Add rows to a log table. A row with the same keys as a stored row replaces it. Returns the row count.
 
@@ -219,9 +280,10 @@ def append_log(rows, name: str, wait: bool = False) -> int:
     if df.empty:
         return 0
     if _backend() == "hopsworks":
-        fg = _feature_store().get_or_create_feature_group(
-            name=name, version=1, primary_key=table["keys"], event_time=table["time"],
-            description="AgentWeather log table", online_enabled=False, time_travel_format="HUDI")
+        if _held is not None and not wait:
+            _held[name] = pd.concat([_held[name], df], ignore_index=True) if name in _held else df
+            return len(df)
+        fg = _log_group(name)
         if wait:
             _insert_and_wait(fg, df, name)
         else:
@@ -256,7 +318,8 @@ def load_log(name: str) -> pd.DataFrame:
             df = pd.DataFrame()
     else:
         df = _load_local(name)
-    return to_log_schema(df, name).sort_values(LOG_TABLES[name]["time"]).reset_index(drop=True)
+    df = to_log_schema(df, name).sort_values(LOG_TABLES[name]["time"])
+    return df.drop_duplicates(LOG_TABLES[name]["keys"], keep="last").reset_index(drop=True)
 
 
 # ---------------------------------------------------------------- quick manual test

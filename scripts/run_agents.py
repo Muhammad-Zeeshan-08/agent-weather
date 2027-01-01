@@ -6,13 +6,13 @@ Runs the agent graph once. On GitHub Actions this happens every hour, right afte
   1. wait until the new features can be read (Hopsworks needs some minutes after an insert)
   2. load the shared state of the last run from the Forecast Ledger
   3. run the graph: Forecast -> Alert -> (Weather Report) -> Drift
-  4. save the agent call log and the new shared state
+  4. save all logs one after the other and check them, then save the new shared state
 
 Usage:
     python -m scripts.run_agents
     python -m scripts.run_agents --report           # write a weather report even if it is not due
 
-Exit code 1 if an agent reported an error, so that a broken run is red on GitHub. A failed LLM call is not an
+Exit code 1 if an agent reported an error or a log could not be saved, so that a broken run is red on GitHub. A failed LLM call is not an
 error: the template text was used, and the call is in the failure log.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ from src.agents.graph import build_graph
 from src.agents.llm import LanguageModel
 from src.monitoring.ledger import load_memory, save_memory
 from src.storage.schemas import AGENT_CALLS
-from src.storage.store import append_log
+from src.storage.store import append_log, hold_logs, save_held_logs
 from src.utils.config import TIME_COL
 
 log = logging.getLogger(__name__)
@@ -53,11 +53,18 @@ def run(now: pd.Timestamp | None = None, force_report: bool = False, client=None
     run_id = now.strftime("%Y%m%d-%H%M%S")
     llm = LanguageModel(run_id, client)
     memory, memory_ok = load_memory()
-    state = build_graph(llm).invoke({"run_id": run_id, "now": now, "force_report": force_report,
-                                     "memory": memory, "memory_ok": memory_ok,
-                                     # a green run must mean that the agents remember
-                                     "errors": [] if memory_ok else ["memory: the saved state could not be read"]})
-    append_log(llm.calls, AGENT_CALLS)
+    hold_logs()
+    try:
+        state = build_graph(llm).invoke({"run_id": run_id, "now": now, "force_report": force_report,
+                                         "memory": memory, "memory_ok": memory_ok,
+                                         # a green run must mean that the agents remember
+                                         "errors": [] if memory_ok else ["memory: the saved state could not be read"]})
+    finally:            # also after a crash: what was done until then must be in the logs
+        append_log(llm.calls, AGENT_CALLS)
+        problems = save_held_logs()
+        for problem in problems:
+            log.error(problem)
+    state = {**state, "errors": state["errors"] + problems}
     if memory_ok:
         save_memory(run_id, now, state["memory"], state["errors"])
     return {**state, "calls": llm.calls}

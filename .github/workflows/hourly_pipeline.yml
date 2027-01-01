@@ -42,7 +42,7 @@ jobs:
     # also after a failed ingestion: one city without data must not stop the alerts of the other one
     if: ${{ !cancelled() && needs.hourly.result != 'skipped' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40      # 8 min for the features + up to 7 min of pauses while saving the memory
+    timeout-minutes: 60      # 8 min for the features, 2 min per log (one after the other), pauses between the tries
     permissions:
       contents: read
       actions: write      # the Drift Agent starts the training workflow
