@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 RETRY_STATUS = {429, 500, 502, 503, 504}  # "try again later" errors worth retrying
 LIMIT_WAIT = 65        # seconds to wait after a 429 when the API does not say how long (most limits are per minute)
 MAX_LIMIT_WAIT = 90    # a longer wait would use up the time of the hourly job
-LONG_WAIT = 3600       # for an hourly or daily limit
+LONG_WAIT = 3600       # the same for an hourly or daily limit
 _closed_until: dict[str, float] = {}   # API host -> time when it may be asked again after a 429
 
 
@@ -45,13 +45,12 @@ def _limit_wait(response) -> tuple[float, str]:
         return max(wait, 1), about
     except (KeyError, ValueError, TypeError):
         pass
-    # A normal answer only describes the limit per minute, so a longer limit in the reason counts before the reset time.
-    if re.search(r"hour|daily|day|month", reason, re.IGNORECASE):
-        return LONG_WAIT, about
     try:
         return max(float(headers["X-RateLimit-Reset"]) - time.time() + 1, 1), about
     except (KeyError, ValueError):
-        return LIMIT_WAIT, about
+        pass
+    # no time given: the reason at least tells a long limit from a short one
+    return (LONG_WAIT if re.search(r"hour|daily|day|month", reason, re.IGNORECASE) else LIMIT_WAIT), about
 
 
 def get_json(url: str, params: dict | None = None, retries: int = 3,

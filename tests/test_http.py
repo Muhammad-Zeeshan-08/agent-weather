@@ -95,7 +95,8 @@ def test_refused_request_waits_as_long_as_the_api_says(monkeypatch, clock, heade
 
 
 @pytest.mark.parametrize("answer", [
-    FakeResponse(429, {"reason": "Hourly API request limit exceeded."}, {"X-RateLimit-Reset": "1000040"}),
+    FakeResponse(429, {"reason": "Hourly API request limit exceeded."}),       # no time given
+    FakeResponse(429, {"reason": "Hourly API request limit exceeded."}, {"X-RateLimit-Reset": "1001800"}),
     # a real answer of Open-Meteo, 1 January 2027, on a cloud machine that had sent only a few requests itself
     FakeResponse(429, {"error": True, "reason": "Daily API request limit exceeded. Please try again tomorrow."},
                  {"Retry-After": "27814", "X-RateLimit-Limit": "10000.0", "X-RateLimit-Remaining": "0.0",
@@ -107,6 +108,21 @@ def test_long_limit_stops_at_once_and_is_not_asked_again(monkeypatch, clock, ans
         with pytest.raises(http.ApiError, match="429"):
             http.get_json(WEATHER, retries=4)
     assert len(asked) == 1 and clock == []
+
+
+def test_daily_limit_without_retry_after_lasts_until_the_reset_time(monkeypatch, clock):
+    daily = FakeResponse(429, {"reason": "Daily API request limit exceeded."},
+                         {"X-RateLimit-Reset": "1027814", "X-RateLimit-Window": "86400"})
+    asked = api(monkeypatch, daily, OK)
+    with pytest.raises(http.ApiError):
+        http.get_json(WEATHER)
+    http.time.sleep(2 * 3600)        # longer than the fixed hour, but before the reset
+    with pytest.raises(http.ApiError, match="Not asked"):
+        http.get_json(WEATHER)
+    assert len(asked) == 1
+    http.time.sleep(6 * 3600)        # after the reset
+    assert http.get_json(WEATHER) == {"ok": True}
+    assert len(asked) == 2
 
 
 def test_lasting_minute_limit_is_asked_once_per_wait(monkeypatch, clock):
