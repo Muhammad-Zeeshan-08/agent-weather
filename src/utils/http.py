@@ -19,7 +19,9 @@ class ApiError(RuntimeError):
 
 def get_json(url: str, params: dict | None = None, retries: int = 3,
              timeout: int = 60, wait: int = 3) -> dict:
-    """GET a URL and return the JSON as a Python dict. Retries only temporary failures."""
+    """GET a URL and return the JSON as a Python dict. Retries only temporary failures.
+
+    The pause doubles after every failed try: wait, 2 x wait, 4 x wait ... seconds."""
     for attempt in range(1, retries + 1):
         try:
             response = requests.get(url, params=params, timeout=timeout)
@@ -35,6 +37,6 @@ def get_json(url: str, params: dict | None = None, retries: int = 3,
 
         log.warning("Attempt %d/%d failed (%s)", attempt, retries, problem)
         if attempt < retries:
-            time.sleep(wait)
+            time.sleep(wait * 2 ** (attempt - 1))
 
     raise ApiError(f"Gave up after {retries} attempts ({problem}) for {url.split('?')[0]}")
