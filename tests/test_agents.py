@@ -383,3 +383,25 @@ def test_no_second_training_right_after_the_daily_one(github):
     store.append_log([{"trained_at": NOW - pd.Timedelta(hours=2), "metric": "aqi_us"}], "agentweather_training_log")
     run_agents.run(NOW)
     assert github == [] and list(store.load_log(DRIFT_LOG)["action"]) == ["waiting"]
+
+
+def test_a_log_that_is_not_saved_makes_the_run_red_but_the_memory_is_kept(agents):
+    save_history()
+    agents.setattr(run_agents, "save_held_logs", lambda: ["log agentweather_agent_calls: 2 rows are not confirmed"])
+    agents.setattr("sys.argv", ["run_agents"])
+    assert run_agents.main() == 1
+    assert "2 rows are not confirmed" in store.load_log(LEDGER_STATE)["errors"].iloc[-1]
+
+
+def test_logs_are_saved_even_if_an_agent_crashes(agents):
+    def crash(llm):
+        def invoke(state):
+            llm.calls.append({"call_id": "c1", "run_id": state["run_id"], "called_at": NOW, "status": "ok"})
+            raise RuntimeError("crash")
+        return SimpleNamespace(invoke=invoke)
+    saved = []
+    agents.setattr(run_agents, "build_graph", crash)
+    agents.setattr(run_agents, "save_held_logs", lambda: saved.append(len(store.load_log(AGENT_CALLS))) or [])
+    with pytest.raises(RuntimeError, match="crash"):
+        run_agents.run(NOW)
+    assert saved == [1]
