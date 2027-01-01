@@ -269,3 +269,61 @@ def test_a_log_that_can_never_be_saved_is_reported_and_the_others_are_complete(h
     assert len(problems) == 1 and "agent_calls: 2 rows" in problems[0] and "exceeded quota" in problems[0]
     assert fake.sent.count((AGENT_CALLS, 2)) == 4 and fake.pauses == [60, 120, 240]
     assert len(store.load_log(ALERTS_LOG)) == len(store.load_log(REPORTS_LOG)) == 2
+
+
+# ------------------------------------------------------------------ raw rows and features of the hourly job
+RAW, FEATURES = "agentweather_multicity_features", "agentweather_model_features"
+
+
+@pytest.fixture
+def feature_groups(monkeypatch):
+    """Feature groups whose jobs follow a script. `events` shows what happened, in order."""
+    def use(wait="1", **script):
+        events = []
+
+        def insert(name, df, write_options):
+            assert write_options == {"wait_for_job": wait == "1"}
+            steps = script.get(name.removeprefix("agentweather_"), [])
+            ok = not steps or steps.pop(0) == "ok"
+            events.append((name, "stored" if ok else "refused"))
+            if not ok:
+                raise RuntimeError("exceeded quota: requests.cpu=6")
+        groups = SimpleNamespace(get_or_create_feature_group=lambda name, **kw: SimpleNamespace(
+            insert=lambda df, write_options: insert(name, df, write_options)))
+        monkeypatch.setenv("STORAGE_BACKEND", "hopsworks")
+        monkeypatch.setenv("HOPSWORKS_WAIT", wait)
+        monkeypatch.setattr(store, "_feature_store", lambda: groups)
+        monkeypatch.setattr(store.time, "sleep", lambda seconds: events.append(("pause", seconds)))
+        return events
+    return use
+
+
+ROW = pd.DataFrame({"city": ["karachi"], TIME_COL: [pd.Timestamp("2027-01-01 16:00", tz="UTC")]})
+
+
+def test_a_refused_feature_job_is_tried_again(feature_groups):
+    """Live run of 1 January, 9:42 PM: the features never arrived, and the agents worked with rows that were 5 hours old."""
+    events = feature_groups(model_features=["refused", "refused", "ok"])
+    for name in (RAW, FEATURES):
+        assert save_features(ROW, name) == "hopsworks"
+    assert events == [(RAW, "stored"), (FEATURES, "refused"), ("pause", 60), (FEATURES, "refused"), ("pause", 120),
+                      (FEATURES, "stored")]
+
+
+def test_features_that_can_never_be_saved_are_an_error(feature_groups):
+    events = feature_groups(model_features=["refused"] * 9)
+    with pytest.raises(RuntimeError, match="exceeded quota"):
+        save_features(ROW, FEATURES)
+    assert [e for e in events if e[0] == "pause"] == [("pause", 60), ("pause", 120), ("pause", 240)]
+
+
+def test_saving_without_waiting_stays_possible(feature_groups):
+    events = feature_groups(wait="0")
+    save_features(ROW, FEATURES)
+    assert events == [(FEATURES, "stored")]
+
+
+def test_the_hourly_workflow_waits_for_its_saves():
+    from pathlib import Path
+    text = (Path(store.__file__).parents[2] / ".github/workflows/hourly_pipeline.yml").read_text(encoding="utf-8")
+    assert 'HOPSWORKS_WAIT: "1"' in text and "needs: hourly" in text

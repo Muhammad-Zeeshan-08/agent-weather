@@ -19,7 +19,7 @@ jobs:
   hourly:
     if: ${{ github.event_name == 'workflow_dispatch' || vars.HOURLY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25      # enough for a slow weather API, see REFILL_REQUEST
+    timeout-minutes: 45      # a slow weather API (see REFILL_REQUEST) + two saves that may need a second try
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,7 +31,7 @@ jobs:
         run: python -m scripts.run_hourly_pipeline
         env:
           STORAGE_BACKEND: hopsworks
-          HOPSWORKS_WAIT: "0"
+          HOPSWORKS_WAIT: "1"      # the agents start after this job, so its rows must be stored by then
           OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
           AQICN_API_TOKEN: ${{ secrets.AQICN_API_TOKEN }}
           HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}

@@ -240,7 +240,7 @@ def test_a_dead_history_api_cannot_use_up_the_job_time(monkeypatch):
     monkeypatch.setattr(http.time, "sleep", waited.append)
     gaps = pd.DataFrame({"city": ["karachi", "lahore"], TIME_COL: [END, END]})
     assert hp.refill(gaps, hp.LOOKBACK_HOURS).empty
-    assert waited and sum(waited) <= 16 * 60     # the workflow stops after 25 minutes, the rest needs about 3
+    assert waited and sum(waited) <= 16 * 60     # the workflow stops after 45 minutes, the saves need the rest
 
 
 def test_rows_with_empty_columns_are_refilled_later(local_store, monkeypatch):
