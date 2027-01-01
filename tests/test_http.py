@@ -34,3 +34,19 @@ def test_timeout_gives_up_after_all_retries(monkeypatch):
     monkeypatch.setattr(http.requests, "get", boom)
     with pytest.raises(http.ApiError):
         http.get_json("https://api.example.com/x", retries=2, wait=0)
+
+
+def test_refill_survives_three_timeouts_with_growing_pauses(monkeypatch):
+    """Live run of 1 January: Open-Meteo did not answer two tries for Karachi, so 14 hours stayed missing."""
+    from scripts.run_hourly_pipeline import REFILL_REQUEST
+    calls, pauses = [], []
+
+    def slow_start(*a, timeout, **k):
+        calls.append(timeout)
+        if len(calls) < 4:
+            raise requests.ReadTimeout("slow")
+        return FakeResponse(200, {"ok": True})
+    monkeypatch.setattr(http.requests, "get", slow_start)
+    monkeypatch.setattr(http.time, "sleep", pauses.append)
+    assert http.get_json("https://api.example.com/x", **REFILL_REQUEST) == {"ok": True}
+    assert pauses == [5, 10, 20]

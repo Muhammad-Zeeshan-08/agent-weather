@@ -135,3 +135,45 @@ def test_a_store_that_is_down_is_still_an_error(monkeypatch):
     with pytest.raises(RuntimeError):
         store.load_log(LEDGER_STATE)
     assert ledger.load_memory()[1] is False
+
+
+class _BusyGroup:
+    """The job of every insert fails until the project has a free CPU again."""
+    def __init__(self, failures):
+        self.failures, self.rows = failures, []
+
+    def insert(self, df, write_options):
+        self.rows.append(df)
+        if len(self.rows) <= self.failures:
+            raise RuntimeError("The Hopsworks Job failed")
+
+
+def _save_state():
+    ledger.save_memory("r1", pd.Timestamp("2027-01-01", tz="UTC"), ledger.EMPTY_MEMORY, [])
+
+
+def test_the_memory_is_saved_again_when_hopsworks_has_no_free_cpu(monkeypatch):
+    """Live run of 1 January: 'exceeded quota: requests.cpu=6', because other jobs were still running."""
+    group, pauses = _BusyGroup(failures=2), []
+    _use_group(monkeypatch, group)
+    monkeypatch.setattr(store.time, "sleep", pauses.append)
+    _save_state()
+    assert pauses == [60, 120]                       # long enough for the 2-minute jobs to finish
+    assert len(group.rows) == 3
+    assert all(df.equals(group.rows[0]) for df in group.rows)   # same key every time, so no double rows
+
+
+def test_a_memory_that_can_never_be_saved_is_still_an_error(monkeypatch):
+    group, pauses = _BusyGroup(failures=99), []
+    _use_group(monkeypatch, group)
+    monkeypatch.setattr(store.time, "sleep", pauses.append)
+    with pytest.raises(RuntimeError):
+        _save_state()
+    assert len(group.rows) == 4 and sum(pauses) == 420
+
+
+def test_other_logs_do_not_wait_for_their_job(monkeypatch):
+    group = _Group("")
+    _use_group(monkeypatch, group)
+    store.append_log([{"run_id": "r1", "saved_at": pd.Timestamp("2027-01-01", tz="UTC")}], LEDGER_STATE)
+    assert group.options == {"wait_for_job": False}

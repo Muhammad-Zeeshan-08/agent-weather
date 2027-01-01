@@ -75,7 +75,7 @@ def _fetch_city_history(key: str, days: int, start: pd.Timestamp, end: pd.Timest
 
 def fetch_history(days: int = 7, cities=ACTIVE_CITIES, optional: tuple[str, ...] = (), **request):
     """Returns (DataFrame, {city: error message}). Raises only if NO city succeeded.
-    `request` goes to http.get_json, for example retries=2, timeout=20."""
+    `request` goes to http.get_json, for example retries=4, timeout=30."""
     if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 92:
         raise ValueError(
             "days must be an integer between 1 and 92 "
