@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.agents.hazards import ADVICE
+from src.agents.hazards import ADVICE, RULES
 from src.agents.state import local_time
 
 LANGUAGES = {"en": "English", "ur": "اردو"}
@@ -21,6 +21,10 @@ TEXT = {
         "warmest": "warmest", "coldest": "coldest",
         "temperature": "Temperature", "air": "Air quality", "rain": "Chance of rain", "humidity": "Humidity",
         "sun": "Sun (UV)", "wind": "Wind", "to": "to", "up_to": "up to", "mostly": "mostly", "kmh": "km/h",
+        "go_out": "Is it safe to go outside?",
+        "calm": "Until {time} the forecast stays below our warning limits for air, heat, cold, sun, wind, rain and humidity.",
+        "unsure": "New data is late or some hours are missing, so please do not rely on this page alone.",
+        "basis": "This answer comes from the fixed warning limits of this page. It is a forecast and not medical advice.",
         "needs": "What do I need today?", "umbrella": "Umbrella", "mask": "Face mask", "clothes": "Warm clothes",
         "cream": "Sun cream", "outside": "Cleanest air outside", "until": "{a} to {b}",
         "yes": "Yes", "no": "No", "maybe": "Maybe",
@@ -43,6 +47,10 @@ TEXT = {
         "warmest": "سب سے زیادہ", "coldest": "سب سے کم",
         "temperature": "درجہ حرارت", "air": "ہوا کا معیار", "rain": "بارش کا امکان", "humidity": "نمی",
         "sun": "دھوپ (یو وی)", "wind": "ہوا کی رفتار", "to": "سے", "up_to": "زیادہ سے زیادہ", "mostly": "زیادہ تر", "kmh": "کلومیٹر فی گھنٹہ",
+        "go_out": "کیا باہر جانا محفوظ ہے؟",
+        "calm": "{time} تک ہوا، گرمی، سردی، دھوپ، آندھی، بارش اور نمی ہماری انتباہ کی حد سے نیچے رہنے کی توقع ہے۔",
+        "unsure": "نیا ڈیٹا دیر سے آ رہا ہے یا کچھ گھنٹے موجود نہیں، اس لیے صرف اس صفحے پر بھروسا نہ کریں۔",
+        "basis": "یہ جواب اس صفحے کی مقررہ انتباہ کی حدوں سے بنا ہے۔ یہ پیش گوئی ہے، طبی مشورہ نہیں۔",
         "needs": "آج مجھے کیا چاہیے؟", "umbrella": "چھتری", "mask": "ماسک", "clothes": "گرم کپڑے",
         "cream": "سن کریم", "outside": "باہر سب سے صاف ہوا", "until": "{a} سے {b} تک",
         "yes": "ہاں", "no": "نہیں", "maybe": "شاید",
@@ -60,6 +68,12 @@ TEXT = {
                     "ڈیٹا: Open-Meteo اور OpenWeather۔",
     },
 }
+# highest warning level of the next 24 hours -> answer to "Is it safe to go outside?". None = not enough data
+GO_OUT = {
+    "en": {None: "We cannot say right now", 0: "Yes, no warnings", 1: "Yes, but with care", 2: "Only with extra care",
+           3: "Better avoid the worst hours", 4: "No, better stay inside"},
+    "ur": {None: "ابھی کچھ نہیں کہا جا سکتا", 0: "جی ہاں، کوئی انتباہ نہیں", 1: "جی ہاں، مگر احتیاط سے", 2: "صرف خاص احتیاط کے ساتھ",
+           3: "سب سے خراب گھنٹوں میں باہر نہ جائیں", 4: "نہیں، گھر کے اندر رہنا بہتر ہے"}}
 COMMA = {"en": ", ", "ur": "، "}
 CITY = {"en": {}, "ur": {"karachi": "کراچی", "lahore": "لاہور"}}
 
@@ -172,6 +186,29 @@ def when(moment, now, lang: str) -> str:
 def short_hour(moment, lang: str) -> str:
     t = local_time(moment)
     return f"{t.hour % 12 or 12} {('AM' if t.hour < 12 else 'PM') if lang == 'en' else 'بجے'}"
+
+
+def go_out(hours: pd.DataFrame, hazards: list[dict], late: bool, now, lang: str) -> tuple[int | None, str, list[str]]:
+    """(level, answer, sentences) for "Is it safe to go outside?". `hazards` come from the fixed rules in hazards.py, nothing
+    new is calculated here. Without a hazard the answer is only "yes" if the forecast is fresh and has no missing hour."""
+    t = TEXT[lang]
+    last = hours.index[-1]
+    expected = int((last - pd.Timestamp(now).floor("h")) / pd.Timedelta(hours=1))
+    unsure = late or len(hours) < expected or bool(hours.isna().any(axis=None))
+    if not hazards:
+        level = None if unsure else 0
+        return level, GO_OUT[lang][level], [t["unsure"] if unsure else t["calm"].format(time=when(last, now, lang)), t["basis"]]
+
+    order = [r.hazard for r in RULES]
+    hazards = sorted(hazards, key=lambda h: (-h["level"], order.index(h["hazard"])))
+    lines = []
+    for h in hazards:
+        name = HAZARDS_UR[h["hazard"]] if lang == "ur" else h["hazard"].capitalize()
+        value = ltr(f"{h['value']:g} {h['unit']}")
+        lines.append(f"{name}{': ' if lang == 'ur' else '. '}{t['worst'].format(time=when(h['peak_time'], now, lang), value=value)}")
+    advice = (ADVICE_UR if lang == "ur" else ADVICE)[hazards[0]["hazard"]]
+    lines += [advice["public"], advice["sensitive"]] + ([t["unsure"]] if unsure else []) + [t["basis"]]
+    return hazards[0]["level"], GO_OUT[lang][hazards[0]["level"]], lines
 
 
 def needs(hours: pd.DataFrame, lang: str, now) -> list[tuple[str, str, str, str]]:
